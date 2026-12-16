@@ -87,6 +87,11 @@ the stdio client is `mcp.Client(StdioServerParameters(...))`. I read the install
   and the tool reply was a bare list. The prompt now says the results are the user's own statements and
   to say "I do not know" only when no result has the answer; the tool reply names the query. `ask`
   prints the full exchange for one question to check changes like this quickly.
+- **After that fix keyword accuracy went 0.26 -> 0.56.** What was left: multi-hop questions, where the
+  model found "My recruiter at Apexstack is Jonas Tanaka." and stopped instead of searching Apexstack;
+  and temporal ones, where it answered the earlier *date* ("Nov 21") instead of the company. Both are
+  prompt-following limits of an 8B model, not retrieval. The prompt now spells out the second search
+  and what form each answer takes. A bigger model may not need this; comparing them is worth a row.
 
 ## Not done / left as is
 

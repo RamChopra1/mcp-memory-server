@@ -16,10 +16,12 @@ DEFAULT_BASE_URL = "http://localhost:11434/v1"  # Ollama's OpenAI-compatible end
 SYSTEM_PROMPT = (
     "You answer questions about the user's job hunt. You have a tool, recall_memory, that searches "
     "what the user told you in earlier sessions. Always search before answering; you may search "
-    "several times, for example to find a company first and then a fact about it. The search "
+    "several times. If the results only tell you which company a question is about (for example "
+    "who works where), search again for the fact about that company before answering. The search "
     "results are the user's own statements, so treat them as true. If two results disagree, the "
-    "one that says the fact was updated, moved or rescheduled wins. Answer with just the answer "
-    "(a date, name, place, amount or company), no explanation. Say you do not know only if no "
+    "one that says the fact was updated, moved or rescheduled wins. Answer with just what the "
+    "question asks for, no explanation: a date for 'when', an amount for 'pay' or 'salary', and "
+    "a company name for 'which company' or 'which interview'. Say you do not know only if no "
     "search result contains the answer."
 )
 RECALL_TOOL = {
