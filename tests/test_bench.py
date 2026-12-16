@@ -342,3 +342,14 @@ def test_rescore_regrades_saved_predictions_without_a_model(tmp_path, capsys):
     assert cli.main(["rescore", "--data", str(data), "--results", str(results)]) == 0
     assert all(row["correct"] for row in json.loads(results.read_text()))
     assert "changed" in capsys.readouterr().out
+
+
+def test_results_record_the_searches_the_model_made():
+    dataset = generate(2, seed=5)
+    results = run_condition(dataset, CONDITIONS["keyword"], FakeModel(), None)
+    assert all(r.searches for r in results)
+    multihop = next(r for r in results if r.type == "multihop")
+    assert len(multihop.searches) == 2  # find the company, then ask about it
+    assert all(s.found for s in multihop.searches)
+    none = run_condition(dataset, CONDITIONS["none"], FakeModel(), None)
+    assert all(s.found == [] for r in none for s in r.searches)

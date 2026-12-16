@@ -42,6 +42,13 @@ CONDITIONS: dict[str, Condition] = {
 }
 
 
+class Search(BaseModel):
+    """One memory search the model made while answering, and what came back."""
+
+    query: str
+    found: list[str]
+
+
 class QuestionResult(BaseModel):
     condition: str
     history_id: str
@@ -51,6 +58,7 @@ class QuestionResult(BaseModel):
     recall_at_5: float | None
     correct: bool
     prediction: str
+    searches: list[Search] = []
 
 
 def run_condition(
@@ -101,10 +109,12 @@ def _run_question(
         recall_1 = _recall_at(question.gold, retrieved, 1)
         recall_5 = _recall_at(question.gold, retrieved, 5)
 
+    searches: list[Search] = []
+
     def recall(query: str) -> list[str]:
-        if condition.mode is None:
-            return []
-        return [hit.memory.text for hit in search(query, RECALL_K)]
+        found = [] if condition.mode is None else [hit.memory.text for hit in search(query, RECALL_K)]
+        searches.append(Search(query=query, found=found))
+        return found
 
     prediction = model.answer(question.question, recall)
     return QuestionResult(
@@ -116,6 +126,7 @@ def _run_question(
         recall_at_5=recall_5,
         correct=is_correct(prediction, question.answer),
         prediction=prediction,
+        searches=searches,
     )
 
 

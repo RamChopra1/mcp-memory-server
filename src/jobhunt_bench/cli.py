@@ -123,6 +123,11 @@ def _rescore(args: argparse.Namespace) -> int:
         if not correct and r.condition != "none" and shown.get(r.type, 0) < args.show_wrong:
             shown[r.type] = shown.get(r.type, 0) + 1
             print(f"[{r.type}/{r.condition}] {question}\n  gold: {answer}\n  said: {r.prediction!r}")
+            if not r.searches:
+                print("  searched: nothing (the model answered without calling recall_memory)")
+            for s in r.searches:
+                top = s.found[0] if s.found else "(no memories found)"
+                print(f"  searched: {s.query!r} -> {len(s.found)} hits, top: {top!r}")
     path.write_bytes(_RESULTS.dump_json(results, indent=1))
     print(f"Re-graded {len(results)} results, {changed} changed; wrote {path}")
     return 0
