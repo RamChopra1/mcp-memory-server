@@ -353,3 +353,24 @@ def test_results_record_the_searches_the_model_made():
     assert all(s.found for s in multihop.searches)
     none = run_condition(dataset, CONDITIONS["none"], FakeModel(), None)
     assert all(s.found == [] for r in none for s in r.searches)
+
+
+def test_ask_prints_one_answer(tmp_path, capsys):
+    data = tmp_path / "d.json"
+    cli.main(["generate", "--n", "1", "--seed", "2", "--out", str(data)])
+    assert cli.main(["ask", "--data", str(data), "--model", "fake", "--question", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "gold:" in out and "(right)" in out and "searched" in out
+
+
+def test_tool_reply_names_the_query_and_handles_empty_results():
+    call = {"id": "c1", "function": {"name": "recall_memory", "arguments": '{"query": "Acme pay"}'}}
+    reply = OpenAICompatModel._run_tool(call, lambda q: ["The Acme role pays $120k."])
+    assert reply["role"] == "tool" and reply["name"] == "recall_memory"
+    assert "'Acme pay'" in reply["content"] and "1. The Acme role pays $120k." in reply["content"]
+    # Ollama may send arguments as an object rather than a JSON string
+    call["function"]["arguments"] = {"query": "Globex"}
+    assert (
+        "No remembered statements match 'Globex'"
+        in OpenAICompatModel._run_tool(call, lambda q: [])["content"]
+    )

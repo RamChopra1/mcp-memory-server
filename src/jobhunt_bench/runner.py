@@ -77,6 +77,13 @@ def run_condition(
 def _run_history(
     history: History, condition: Condition, model: Model, embedder: Embedder | None
 ) -> list[QuestionResult]:
+    store = build_store(history, condition, embedder)
+    asked_at = session_datetime(history.question_date, 0)
+    return [_run_question(history, q, store, condition, model, asked_at) for q in history.questions]
+
+
+def build_store(history: History, condition: Condition, embedder: Embedder | None) -> MemoryStore:
+    """A fresh memory holding everything said in the history (empty for the no-memory baseline)."""
     store = MemoryStore(connect(":memory:"), embedder)
     if condition.mode is not None:
         for session in history.sessions:
@@ -87,8 +94,16 @@ def _run_history(
                     created_at=session_datetime(session.date, index),
                     supersede=condition.supersede,
                 )
+    return store
+
+
+def ask_one(
+    history: History, question: Question, condition: Condition, model: Model, embedder: Embedder | None
+) -> QuestionResult:
+    """Answer a single question, for debugging one case by hand."""
+    store = build_store(history, condition, embedder)
     asked_at = session_datetime(history.question_date, 0)
-    return [_run_question(history, q, store, condition, model, asked_at) for q in history.questions]
+    return _run_question(history, question, store, condition, model, asked_at)
 
 
 def _run_question(

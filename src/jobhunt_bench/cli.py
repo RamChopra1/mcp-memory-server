@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 import sys
 from pathlib import Path
 
@@ -15,7 +16,14 @@ from .fake_llm import FakeModel
 from .generator import Dataset, generate
 from .llm import Model, OpenAICompatModel
 from .report import render_report
-from .runner import CONDITIONS, DEFAULT_RECENCY_DAYS, QuestionResult, is_correct, run_condition
+from .runner import (
+    CONDITIONS,
+    DEFAULT_RECENCY_DAYS,
+    QuestionResult,
+    ask_one,
+    is_correct,
+    run_condition,
+)
 
 DEFAULT_DATA = "bench_out/dataset.json"
 DEFAULT_RESULTS = "bench_out/results.json"
@@ -59,6 +67,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     res.add_argument("--mode", choices=list(CONDITIONS), help="only show wrong answers from this condition")
 
+    ask = sub.add_parser("ask", help="answer one question and print the whole model exchange")
+    ask.add_argument("--data", default=DEFAULT_DATA)
+    ask.add_argument("--history", type=int, default=0, help="index of the history in the dataset")
+    ask.add_argument("--question", type=int, default=0, help="index of the question in that history")
+    ask.add_argument("--mode", choices=list(CONDITIONS), default="keyword")
+    ask.add_argument("--embedder", choices=EMBEDDER_CHOICES, default="none")
+    ask.add_argument("--model", choices=("fake", "openai"), default="openai")
+
     rep = sub.add_parser("report", help="print the results table (markdown)")
     rep.add_argument("--results", default=DEFAULT_RESULTS)
     rep.add_argument("--out", help="also write the report to this file")
@@ -73,6 +89,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run(args)
     if args.command == "rescore":
         return _rescore(args)
+    if args.command == "ask":
+        return _ask(args)
     return _report(args)
 
 
@@ -134,6 +152,21 @@ def _rescore(args: argparse.Namespace) -> int:
                 print(f"  searched: {s.query!r} -> {len(s.found)} hits, top: {top!r}")
     path.write_bytes(_RESULTS.dump_json(results, indent=1))
     print(f"Re-graded {len(results)} results, {changed} changed; wrote {path}")
+    return 0
+
+
+def _ask(args: argparse.Namespace) -> int:
+    dataset = Dataset.model_validate_json(Path(args.data).read_text())
+    history = dataset.histories[args.history]
+    question = history.questions[args.question]
+    model: Model = FakeModel() if args.model == "fake" else OpenAICompatModel()
+    result = ask_one(history, question, CONDITIONS[args.mode], model, make_embedder(args.embedder))
+    for message in getattr(model, "last_messages", []):
+        print(json.dumps(message, ensure_ascii=False))
+    for search in result.searches or []:
+        print(f"searched {search.query!r} -> {search.found[:2]}")
+    verdict = "right" if result.correct else "wrong"
+    print(f"\nQ: {question.question}\ngold: {question.answer}\nsaid: {result.prediction!r} ({verdict})")
     return 0
 
 

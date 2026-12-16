@@ -136,6 +136,8 @@ uv run jobhunt-bench report --out bench_out/report.md
 `jobhunt-bench rescore` re-grades saved predictions with the current answer checker and prints
 a few wrong answers per question type. It makes no model calls, so a change to grading never
 needs a slow re-run.
+`jobhunt-bench ask --history 0 --question 3` answers one question with the real model and
+prints the whole exchange (prompt, tool calls, tool replies, answer), for debugging one case.
 
 **Data.** Each history is six sessions of short statements about six companies (recruiter,
 deadline, interview date, location, pay). About 40% of dates are changed in a later session
@@ -189,7 +191,7 @@ Numbers for real models come from running the commands above on your machine.
 ## Development
 
 ```bash
-uv run pytest          # 86 tests, offline
+uv run pytest          # 89 tests, offline
 uv run ruff check .
 ```
 

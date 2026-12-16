@@ -15,8 +15,12 @@ Recall = Callable[[str], list[str]]
 DEFAULT_BASE_URL = "http://localhost:11434/v1"  # Ollama's OpenAI-compatible endpoint
 SYSTEM_PROMPT = (
     "You answer questions about the user's job hunt. You have a tool, recall_memory, that searches "
-    "what the user said in earlier sessions. Search it (you may search several times), then answer "
-    "with just the answer, no explanation. If memory does not contain the answer, say you do not know."
+    "what the user told you in earlier sessions. Always search before answering; you may search "
+    "several times, for example to find a company first and then a fact about it. The search "
+    "results are the user's own statements, so treat them as true. If two results disagree, the "
+    "one that says the fact was updated, moved or rescheduled wins. Answer with just the answer "
+    "(a date, name, place, amount or company), no explanation. Say you do not know only if no "
+    "search result contains the answer."
 )
 RECALL_TOOL = {
     "type": "function",
@@ -57,24 +61,51 @@ class OpenAICompatModel:
         self.api_key = api_key or os.environ.get("LLM_API_KEY", "none")
         self.max_steps = max_steps
         self.client = client or httpx.Client(timeout=120.0)
+        self.last_messages: list[dict] = []  # the full exchange for the last question, for debugging
 
     def answer(self, question: str, recall: Recall) -> str:
         messages: list[dict] = [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": question},
         ]
+        self.last_messages = messages
         for _ in range(self.max_steps):
             message = self._chat(messages, with_tools=True)
+            messages.append(message)
             calls = message.get("tool_calls") or []
             if not calls:
                 return (message.get("content") or "").strip()
-            messages.append(message)
             for call in calls:
-                query = json.loads(call["function"]["arguments"] or "{}").get("query", "")
-                result = "\n".join(f"- {t}" for t in recall(query)) or "(no memories found)"
-                messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                messages.append(self._run_tool(call, recall))
         # Out of steps: force a plain answer from what has been gathered.
-        return (self._chat(messages, with_tools=False).get("content") or "").strip()
+        message = self._chat(messages, with_tools=False)
+        messages.append(message)
+        return (message.get("content") or "").strip()
+
+    @staticmethod
+    def _run_tool(call: dict, recall: Recall) -> dict:
+        """Run one recall_memory call; the reply says plainly what was searched and found.
+
+        Small local models (llama3.1 8B in the first real run) searched well and then said
+        "I do not know" when handed a bare list, so the reply names the query and says
+        these are the user's statements.
+        """
+        arguments = call["function"].get("arguments") or "{}"
+        if isinstance(arguments, str):
+            arguments = json.loads(arguments)
+        query = str(arguments.get("query", ""))
+        found = recall(query)
+        if found:
+            lines = "\n".join(f"{i}. {text}" for i, text in enumerate(found, start=1))
+            content = f"The user said earlier (best match for {query!r} first):\n{lines}"
+        else:
+            content = f"No remembered statements match {query!r}."
+        return {
+            "role": "tool",
+            "tool_call_id": call.get("id", ""),
+            "name": call["function"].get("name", "recall_memory"),
+            "content": content,
+        }
 
     def _chat(self, messages: list[dict], with_tools: bool) -> dict:
         payload: dict = {"model": self.model, "messages": messages, "temperature": 0}

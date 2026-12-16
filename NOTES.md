@@ -81,6 +81,12 @@ the stdio client is `mcp.Client(StdioServerParameters(...))`. I read the install
   fake model copies the stored text, so offline tests could never catch this. The checker now puts dates
   and amounts into one canonical form, and `jobhunt-bench rescore` re-grades saved predictions without
   calling the model again.
+- **Then the model ignored good results.** With searches recorded, llama3.1 asked sensible queries
+  ("Quantloop role pay") and the right statement came back first ("The Quantloop role pays $100k."), yet it
+  answered "I do not know". The system prompt told it to say that "if memory does not contain the answer",
+  and the tool reply was a bare list. The prompt now says the results are the user's own statements and
+  to say "I do not know" only when no result has the answer; the tool reply names the query. `ask`
+  prints the full exchange for one question to check changes like this quickly.
 
 ## Not done / left as is
 
