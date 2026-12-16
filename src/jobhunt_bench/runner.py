@@ -58,7 +58,7 @@ class QuestionResult(BaseModel):
     recall_at_5: float | None
     correct: bool
     prediction: str
-    searches: list[Search] = []
+    searches: list[Search] | None = None  # None in results saved before searches were recorded
 
 
 def run_condition(

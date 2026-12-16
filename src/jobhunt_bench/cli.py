@@ -57,6 +57,7 @@ def _build_parser() -> argparse.ArgumentParser:
     res.add_argument(
         "--show-wrong", type=int, default=5, metavar="N", help="print N wrong answers per question type"
     )
+    res.add_argument("--mode", choices=list(CONDITIONS), help="only show wrong answers from this condition")
 
     rep = sub.add_parser("report", help="print the results table (markdown)")
     rep.add_argument("--results", default=DEFAULT_RESULTS)
@@ -120,12 +121,15 @@ def _rescore(args: argparse.Namespace) -> int:
         correct = is_correct(r.prediction, answer)
         changed += correct != r.correct
         r.correct = correct
-        if not correct and r.condition != "none" and shown.get(r.type, 0) < args.show_wrong:
+        wanted = r.condition == args.mode if args.mode else r.condition != "none"
+        if not correct and wanted and shown.get(r.type, 0) < args.show_wrong:
             shown[r.type] = shown.get(r.type, 0) + 1
             print(f"[{r.type}/{r.condition}] {question}\n  gold: {answer}\n  said: {r.prediction!r}")
-            if not r.searches:
+            if r.searches is None:
+                print("  searched: not recorded (run this condition again to record searches)")
+            elif not r.searches:
                 print("  searched: nothing (the model answered without calling recall_memory)")
-            for s in r.searches:
+            for s in r.searches or []:
                 top = s.found[0] if s.found else "(no memories found)"
                 print(f"  searched: {s.query!r} -> {len(s.found)} hits, top: {top!r}")
     path.write_bytes(_RESULTS.dump_json(results, indent=1))
