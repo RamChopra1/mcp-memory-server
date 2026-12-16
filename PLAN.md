@@ -81,3 +81,56 @@ exp(-age_days/half_life).
 
 - Offline tests pass; server starts and lists tools via the MCP SDK test client.
 - Benchmark with fake embedder runs end to end and writes a results table.
+
+---
+
+# v2 plan (draft, 2026-12-16)
+
+Goal: turn the v1 benchmark into an evaluation a reviewer can trust, add one real ML component, and
+compare models. Every claim in the README should come with a held-out number and a significance test.
+
+## 1. Requirements
+
+- V1 **Dev/test split.** `generate --split dev|test` uses disjoint seeds; prompts and thresholds are tuned
+  on dev only. README numbers come from test.
+- V2 **Paired significance.** For any two conditions on the same questions: paired cluster bootstrap of
+  the accuracy difference (resample histories) and McNemar's exact test. `report --compare A B`.
+- V3 **Harder data.** Implicit updates with no change words ("Acme pushed the deadline back a week" →
+  the gold answer is computed), paraphrased questions, and a `--long` option with 500+ memories per
+  history (more companies, more distractors). Template-based and seeded, so it stays offline and testable.
+- V4 **LLM fact extraction.** Optional at `remember` time: a model turns text into
+  `(entity, attribute, value)` triples; superseding uses the (entity, attribute) key. Off by default;
+  falls back to the v1 heuristic. Benchmark condition `hybrid-extract`.
+- V5 **Model comparison.** `run --model-name` recorded in results; report groups by model. Latency and
+  tokens per answer recorded per question.
+- V6 **Engineering.** GitHub Actions CI (pytest + ruff), badge; results summary at the top of README;
+  architecture diagram; demo GIF.
+
+## 2. Features
+
+1. `jobhunt-bench generate --split test --difficulty hard [--long]`
+2. `jobhunt-bench report --compare embedding keyword` → difference, 95% CI, McNemar p-value
+3. `JOBHUNT_EXTRACTOR=ollama` for the server; `hybrid-extract` benchmark condition
+4. Per-question `latency_ms`, `prompt_tokens`, `completion_tokens`; per-model report tables
+5. CI workflow and README rework
+
+## 3. Design
+
+```
+generator.py  ── difficulty: easy (v1) | hard (implicit updates, paraphrases) ; split → seed offset
+memory.py     ── remember(): extractor? → triples → supersede on (entity, attribute) key
+extract.py    ── Extractor protocol: none | fake (regex, tests) | ollama (JSON-mode prompt)
+runner.py     ── records model name, latency, tokens
+stats.py      ── paired_bootstrap(a, b, groups), mcnemar(a, b)
+report.py     ── --compare, per-model tables
+```
+
+## 4. Done when
+
+- Offline tests cover the hard generator, extractor (fake), paired stats (known cases) and CI passes.
+- On ram's Mac: test-split table for llama3.1 8B and qwen3 8B, with `--compare` lines for the key claims.
+
+## Not in v2 (maybe v3)
+
+Public benchmark subset (LongMemEval/LoCoMo: check license and size first), cross-encoder reranker,
+agentic query rewriting.
