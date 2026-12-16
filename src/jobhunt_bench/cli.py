@@ -62,6 +62,11 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--mode", choices=[*CONDITIONS, "all"], default="all")
     run.add_argument("--data", default=DEFAULT_DATA)
     run.add_argument("--out", default=DEFAULT_RESULTS, help="results are merged into this file")
+    run.add_argument(
+        "--resume",
+        action="store_true",
+        help="keep histories already finished for this model and condition, run only the rest",
+    )
     run.add_argument("--embedder", choices=EMBEDDER_CHOICES, default="fake")
     run.add_argument(
         "--extractor",
@@ -146,21 +151,34 @@ def _run(args: argparse.Namespace) -> int:
     names = list(CONDITIONS) if args.mode == "all" else [args.mode]
     model_name = getattr(model, "name", "fake")
 
+    check = getattr(model, "check", None)
+    if check is not None:
+        check()  # server up, model pulled and loaded, before any timing starts
+
     out = Path(args.out)
-    kept = _RESULTS.validate_json(out.read_bytes()) if out.exists() else []
+    out.parent.mkdir(parents=True, exist_ok=True)
+    existing = _RESULTS.validate_json(out.read_bytes()) if out.exists() else []
+    mine = [r for r in existing if r.condition in names and r.model == model_name]
     # Re-running a condition replaces it for this model only; other models' results stay.
-    kept = [r for r in kept if not (r.condition in names and r.model == model_name)]
+    # With --resume, histories already finished for this model and condition are kept and skipped.
+    kept = [r for r in existing if r not in mine] + (mine if args.resume else [])
     fresh: list[QuestionResult] = []
+
+    def save(batch: list[QuestionResult]) -> None:
+        fresh.extend(batch)
+        out.write_bytes(_RESULTS.dump_json([*kept, *fresh], indent=1))
+
     for name in names:
         condition = CONDITIONS[name]
         if condition.recency_days is not None:
             condition = dataclasses.replace(condition, recency_days=args.recency_days)
-        print(f"running {name} ...", file=sys.stderr)
-        fresh.extend(run_condition(dataset, condition, model, embedder, extractor))
+        done = {r.history_id for r in mine if r.condition == name} if args.resume else set()
+        left = len(dataset.histories) - len(done)
+        print(f"running {name} ({left} of {len(dataset.histories)} histories to go) ...", file=sys.stderr)
+        run_condition(dataset, condition, model, embedder, extractor, skip=done, on_history=save)
 
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(_RESULTS.dump_json([*kept, *fresh], indent=1))
-    print(f"Wrote {len(fresh)} results for {', '.join(names)} to {out}")
+    save([])
+    print(f"Wrote {len(fresh)} new results for {', '.join(names)} to {out}")
     return 0
 
 

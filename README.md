@@ -172,6 +172,12 @@ needs a slow re-run.
 `jobhunt-bench ask --history 0 --question 3` answers one question with the real model and
 prints the whole exchange (prompt, tool calls, tool replies, answer), for debugging one case.
 
+Long real-model runs are safe to stop and restart. `run` checks the model server before it starts,
+saves after every history, and `--resume` skips histories that are already done. A slow or busy model
+server is retried 3 times (waits of 5, 15 and 45 s); set `LLM_TIMEOUT` (seconds, default 300) to wait
+longer per request. Run one benchmark at a time against a local Ollama: two runs share one model and
+queue behind each other.
+
 `generate` flags: `--split dev|test` (default `dev`; `test` draws from a disjoint seed stream, so the
 same `--seed` never gives overlapping histories: tune on dev, report on test), `--difficulty easy|hard`
 (`hard` words some date updates relative to the old value, "Acme pushed the application deadline back a

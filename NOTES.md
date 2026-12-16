@@ -151,3 +151,12 @@ No git repo or commits yet. Commits must be authored by ram only, no Co-Authored
 - `known` facts matched entities by substring ("ai" inside "email"); now by whole words.
 - The report splits tables per model and adds a cost table (latency, tokens, calls) when results hold
   more than one model.
+
+## Timeouts on a shared Ollama (Dec 16)
+
+- The first v2 run died with `httpx.ReadTimeout` after 120 s on the very first condition. Ollama was busy
+  with another project's study on the same machine, so our requests queued past the timeout, and one
+  timeout killed the whole run and lost all progress.
+- Fix: retries with backoff on timeouts, transport errors and 5xx (not on 4xx), a 300 s default timeout
+  (`LLM_TIMEOUT`), a preflight `check()` that lists models and sends a warm-up request, a save after every
+  history, and `run --resume`. The extractor retries too and counts failures instead of crashing.

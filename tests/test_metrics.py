@@ -119,3 +119,77 @@ def test_report_splits_by_model_and_shows_cost():
     text = render_report(rows + other)
     assert "## Model: bigger" in text and "## Model: fake" in text
     assert "| bigger | keyword |" in text and "| 120 | 300 |" in text
+
+
+def test_model_retries_timeouts_then_succeeds():
+    import httpx
+
+    from jobhunt_bench.llm import OpenAICompatModel
+
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ReadTimeout("slow", request=request)
+        if calls["n"] == 2:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "Dec 9"}}]})
+
+    model = OpenAICompatModel(
+        "m",
+        "http://llm.test/v1",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        retry_waits=(0, 0),
+    )
+    assert model.answer("When?", lambda q: []) == "Dec 9"
+    assert calls["n"] == 3
+
+
+def test_model_gives_a_clear_error_after_the_last_retry():
+    import httpx
+    import pytest
+
+    from jobhunt_bench.llm import OpenAICompatModel
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    model = OpenAICompatModel(
+        "m",
+        "http://llm.test/v1",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        retry_waits=(0,),
+    )
+    with pytest.raises(RuntimeError, match=r"failed 2 times.*ollama ps"):
+        model.answer("When?", lambda q: [])
+
+
+def test_run_saves_after_each_history_and_resumes(tmp_path, monkeypatch):
+    import contextlib
+    import json
+
+    from jobhunt_bench import cli, runner
+
+    data, out = tmp_path / "d.json", tmp_path / "r.json"
+    cli.main(["generate", "--n", "3", "--seed", "2", "--out", str(data)])
+    original = runner._run_history
+    seen: list[str] = []
+
+    def crash_on_third(history, *args, **kwargs):
+        if len(seen) == 2:
+            raise KeyboardInterrupt  # the terminal died mid-run
+        seen.append(history.id)
+        return original(history, *args, **kwargs)
+
+    monkeypatch.setattr(runner, "_run_history", crash_on_third)
+    with contextlib.suppress(KeyboardInterrupt):
+        cli.main(["run", "--mode", "keyword", "--data", str(data), "--out", str(out)])
+    saved = {r["history_id"] for r in json.loads(out.read_text())}
+    assert saved == set(seen)  # two histories survived the crash
+
+    monkeypatch.setattr(runner, "_run_history", original)
+    cli.main(["run", "--mode", "keyword", "--data", str(data), "--out", str(out), "--resume"])
+    rows = json.loads(out.read_text())
+    assert len({r["history_id"] for r in rows}) == 3
+    assert len(rows) == len({(r["history_id"], r["question_id"]) for r in rows})  # no duplicates

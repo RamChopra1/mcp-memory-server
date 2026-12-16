@@ -111,11 +111,14 @@ class OpenAIChatExtractor:
         base_url: str = DEFAULT_BASE_URL,
         api_key: str = "none",
         client: httpx.Client | None = None,
+        attempts: int = 3,
     ) -> None:
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
-        self.client = client or httpx.Client(timeout=120.0)
+        self.client = client or httpx.Client(timeout=float(os.environ.get("LLM_TIMEOUT", "300")))
+        self.attempts = attempts
+        self.failures = 0  # memories stored without facts because extraction failed
 
     def extract(self, text: str, known: list[Fact]) -> list[Fact]:
         payload = {
@@ -127,18 +130,24 @@ class OpenAIChatExtractor:
                 {"role": "user", "content": build_user_prompt(text, known)},
             ],
         }
-        try:
-            response = self.client.post(
-                f"{self.base_url}/v1/chat/completions",
-                json=payload,
-                headers={"Authorization": f"Bearer {self.api_key}"},
-            )
-            response.raise_for_status()
-            content = response.json()["choices"][0]["message"]["content"]
-        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
-            logger.warning("Fact extraction failed; storing the memory without facts", exc_info=True)
-            return []
-        return parse_facts(content)
+        for attempt in range(1, self.attempts + 1):
+            try:
+                response = self.client.post(
+                    f"{self.base_url}/v1/chat/completions",
+                    json=payload,
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                )
+                response.raise_for_status()
+                content = response.json()["choices"][0]["message"]["content"]
+                return parse_facts(content)
+            except (httpx.TimeoutException, httpx.TransportError):
+                # A busy server: retry, or the memory silently loses its facts.
+                logger.warning("Extraction call timed out (attempt %d of %d)", attempt, self.attempts)
+            except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+                break
+        logger.warning("Fact extraction failed; storing the memory without facts", exc_info=True)
+        self.failures += 1
+        return []
 
 
 def make_extractor(kind: str | None = None) -> Extractor | None:

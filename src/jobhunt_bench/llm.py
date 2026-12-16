@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
 import httpx
+
+logger = logging.getLogger(__name__)
+
+RETRY_WAITS = (5.0, 15.0, 45.0)  # seconds between attempts after a timeout or server error
 
 # A memory search the model can call: query in, memory texts out (best first).
 Recall = Callable[[str], list[str]]
@@ -78,6 +84,7 @@ class OpenAICompatModel:
         api_key: str | None = None,
         max_steps: int = 4,
         client: httpx.Client | None = None,
+        retry_waits: tuple[float, ...] = RETRY_WAITS,
     ) -> None:
         self.model = model or os.environ.get("LLM_MODEL", "")
         if not self.model:
@@ -85,7 +92,9 @@ class OpenAICompatModel:
         self.base_url = (base_url or os.environ.get("LLM_BASE_URL", DEFAULT_BASE_URL)).rstrip("/")
         self.api_key = api_key or os.environ.get("LLM_API_KEY", "none")
         self.max_steps = max_steps
-        self.client = client or httpx.Client(timeout=120.0)
+        # A local server can stall for minutes while it loads a model or serves another client.
+        self.client = client or httpx.Client(timeout=float(os.environ.get("LLM_TIMEOUT", "300")))
+        self.retry_waits = retry_waits
         self.name = self.model
         self.last_messages: list[dict] = []  # the full exchange for the last question, for debugging
         self.last_usage = Usage()  # token and call totals for the last answer
@@ -139,12 +148,47 @@ class OpenAICompatModel:
         payload: dict = {"model": self.model, "messages": messages, "temperature": 0}
         if with_tools:
             payload["tools"] = [RECALL_TOOL]
-        response = self.client.post(
-            f"{self.base_url}/chat/completions",
-            json=payload,
-            headers={"Authorization": f"Bearer {self.api_key}"},
-        )
-        response.raise_for_status()
-        body = response.json()
+        body = self._post_with_retries(f"{self.base_url}/chat/completions", payload)
         self.last_usage.add(body.get("usage"))
         return body["choices"][0]["message"]
+
+    def _post_with_retries(self, url: str, payload: dict) -> dict:
+        """POST, retrying timeouts, dropped connections and 5xx errors with growing waits.
+
+        4xx errors (bad model name, bad request) are not retried: waiting will not fix them.
+        """
+        for attempt, wait in enumerate((*self.retry_waits, None), start=1):
+            try:
+                response = self.client.post(
+                    url, json=payload, headers={"Authorization": f"Bearer {self.api_key}"}
+                )
+                if response.status_code < 500:
+                    response.raise_for_status()
+                    return response.json()
+                problem = f"HTTP {response.status_code}"
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                problem = f"{type(exc).__name__}: {exc}"
+            if wait is None:
+                raise RuntimeError(
+                    f"{url} failed {attempt} times (last: {problem}). Is the model server running and "
+                    "free? Check `ollama ps`; another program using the same Ollama makes requests queue."
+                )
+            logger.warning("Model call failed (%s); retry %d in %.0fs", problem, attempt, wait)
+            time.sleep(wait)
+        raise AssertionError("unreachable")
+
+    def check(self) -> None:
+        """Fail fast with a clear message if the server is down or the model is not pulled,
+        then send one tiny request so the model is loaded before timing starts."""
+        try:
+            listing = self.client.get(f"{self.base_url}/models", timeout=10.0)
+            listing.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"Cannot reach {self.base_url} ({exc}). Start Ollama (open the app).") from exc
+        names = {m.get("id", "") for m in listing.json().get("data", [])}
+        if names and self.model not in names and f"{self.model}:latest" not in names:
+            raise RuntimeError(f"Model {self.model!r} is not available; run `ollama pull {self.model}`")
+        self._post_with_retries(
+            f"{self.base_url}/chat/completions",
+            {"model": self.model, "messages": [{"role": "user", "content": "Say OK."}], "max_tokens": 2},
+        )

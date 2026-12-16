@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -84,11 +85,22 @@ def run_condition(
     model: Model,
     embedder: Embedder | None,
     extractor: Extractor | None = None,
+    skip: Collection[str] = (),
+    on_history: Callable[[list[QuestionResult]], None] | None = None,
 ) -> list[QuestionResult]:
-    """Run every question of every history under one condition."""
+    """Run every question of every history under one condition.
+
+    ``skip`` holds history ids already done (for resuming); ``on_history`` is called with each
+    history's results as soon as they exist, so a crash loses at most one history.
+    """
     results: list[QuestionResult] = []
     for history in dataset.histories:
-        results.extend(_run_history(history, condition, model, embedder, extractor))
+        if history.id in skip:
+            continue
+        done = _run_history(history, condition, model, embedder, extractor)
+        results.extend(done)
+        if on_history is not None:
+            on_history(done)
     return results
 
 
