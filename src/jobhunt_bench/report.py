@@ -9,6 +9,7 @@ import numpy as np
 
 from .generator import QUESTION_TYPES
 from .runner import CONDITIONS, QuestionResult
+from .stats import mcnemar_exact, paired_bootstrap
 
 N_RESAMPLES = 2000
 
@@ -100,9 +101,103 @@ def render_report(results: list[QuestionResult]) -> str:
         "to answer that appear in the top k results; it is n/a for the no-memory baseline.",
         "",
     ]
-    lines += _table("All questions", results, conditions)
-    for qtype in QUESTION_TYPES:
-        subset = [r for r in results if r.type == qtype]
-        if subset:
-            lines += _table(f"Question type: {qtype}", subset, conditions)
+    models = models_in(results)
+    if len(models) > 1:
+        lines += _cost_table(results, models, conditions)
+    for model in models or [None]:
+        subset_model = [r for r in results if model is None or getattr(r, "model", None) == model]
+        heading = f"## Model: {model}\n" if len(models) > 1 else ""
+        if heading:
+            lines.append(heading)
+        lines += _table("All questions", subset_model, conditions)
+        for qtype in QUESTION_TYPES:
+            subset = [r for r in subset_model if r.type == qtype]
+            if subset:
+                lines += _table(f"Question type: {qtype}", subset, conditions)
     return "\n".join(lines)
+
+
+def _mean(values: list[float | int | None]) -> str:
+    present = [v for v in values if v is not None]
+    return f"{sum(present) / len(present):.0f}" if present else "n/a"
+
+
+def _cost_table(results: list[QuestionResult], models: list[str], conditions: list[str]) -> list[str]:
+    """Accuracy next to what it cost: mean latency, tokens and model calls per question."""
+    lines = [
+        "### Models compared",
+        "",
+        "| model | mode | answer accuracy | latency ms | prompt tokens | completion tokens | calls |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: |",
+    ]
+    for model in models:
+        for name in conditions:
+            rows = [r for r in results if r.condition == name and getattr(r, "model", None) == model]
+            if not rows:
+                continue
+            accuracy = _estimate(rows, lambda r: float(r.correct))
+            lines.append(
+                f"| {model} | {name} | {accuracy} | {_mean([getattr(r, 'latency_ms', None) for r in rows])}"
+                f" | {_mean([getattr(r, 'prompt_tokens', None) for r in rows])}"
+                f" | {_mean([getattr(r, 'completion_tokens', None) for r in rows])}"
+                f" | {_mean([getattr(r, 'model_calls', None) for r in rows])} |"
+            )
+    return [*lines, ""]
+
+
+def models_in(results: list[QuestionResult]) -> list[str]:
+    """Model names recorded in the results (none for files written before v2)."""
+    return sorted({m for r in results if (m := getattr(r, "model", None))})
+
+
+def render_compare(results: list[QuestionResult], cond_a: str, cond_b: str, model: str | None = None) -> str:
+    """Markdown table comparing two conditions on the same questions (paired).
+
+    Rows are matched on ``(history_id, question_id)``. The difference is A - B with a
+    paired cluster-bootstrap 95% interval; the p-value is McNemar's exact test.
+    """
+    models = models_in(results)
+    if model is not None:
+        if model not in models:
+            raise ValueError(f"no results for model {model!r} (have: {', '.join(models) or 'none recorded'})")
+        results = [r for r in results if getattr(r, "model", None) == model]
+    elif len(models) > 1:
+        raise ValueError(f"results hold several models ({', '.join(models)}); choose one with --model")
+    present = {r.condition for r in results}
+    for name in (cond_a, cond_b):
+        if name not in present:
+            raise ValueError(f"condition {name!r} not found in results (have: {', '.join(sorted(present))})")
+    by_a = {(r.history_id, r.question_id): r for r in results if r.condition == cond_a}
+    by_b = {(r.history_id, r.question_id): r for r in results if r.condition == cond_b}
+    keys = sorted(by_a.keys() & by_b.keys())
+    if not keys:
+        raise ValueError(f"conditions {cond_a!r} and {cond_b!r} share no questions")
+    pairs = [(by_a[k], by_b[k]) for k in keys]
+
+    lines = [
+        f"# {cond_a} vs {cond_b}" + (f" ({model})" if model else ""),
+        "",
+        f"Paired on the same questions. Difference is {cond_a} minus {cond_b} with a 95% paired "
+        f"cluster-bootstrap interval ({N_RESAMPLES} resamples of whole histories); p is McNemar's "
+        f"exact two-sided test. `{cond_a} only` counts questions only {cond_a} got right.",
+        "",
+        f"| questions | n | acc {cond_a} | acc {cond_b} | difference [95% CI] | McNemar p"
+        f" | {cond_a} only | {cond_b} only |",
+        "| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |",
+    ]
+    subsets: list[tuple[str, list[tuple[QuestionResult, QuestionResult]]]] = [("all", pairs)]
+    for qtype in QUESTION_TYPES:
+        sub = [p for p in pairs if p[0].type == qtype]
+        if sub:
+            subsets.append((qtype, sub))
+    for label, sub in subsets:
+        x = [float(pa.correct) for pa, _ in sub]
+        y = [float(pb.correct) for _, pb in sub]
+        diff = paired_bootstrap(x, y, [pa.history_id for pa, _ in sub], n_resamples=N_RESAMPLES)
+        test = mcnemar_exact(x, y)
+        lines.append(
+            f"| {label} | {len(sub)} | {sum(x) / len(x):.2f} | {sum(y) / len(y):.2f}"
+            f" | {diff.mean:+.2f} [{diff.low:+.2f}, {diff.high:+.2f}] | {test.p_value:.4f}"
+            f" | {test.a_only} | {test.b_only} |"
+        )
+    return "\n".join([*lines, ""])

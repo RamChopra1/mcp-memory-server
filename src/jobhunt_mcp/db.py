@@ -51,6 +51,16 @@ CREATE TABLE IF NOT EXISTS memory_vectors (
     vector    BLOB NOT NULL,
     PRIMARY KEY (memory_id, embedder)
 );
+
+-- (entity, attribute, value) triples an extractor pulled out of a memory; the supersede key
+CREATE TABLE IF NOT EXISTS facts (
+    memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    entity    TEXT NOT NULL,
+    attribute TEXT NOT NULL,
+    value     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS facts_key ON facts (entity, attribute);
+CREATE INDEX IF NOT EXISTS facts_memory ON facts (memory_id);
 """
 
 FTS_SCHEMA = """

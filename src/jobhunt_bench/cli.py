@@ -11,11 +11,13 @@ from pathlib import Path
 from pydantic import TypeAdapter
 
 from jobhunt_mcp.embedders import EMBEDDER_CHOICES, make_embedder
+from jobhunt_mcp.extract import Extractor, make_extractor
 
+from .fake_extractor import FakeExtractor
 from .fake_llm import FakeModel
 from .generator import Dataset, generate
 from .llm import Model, OpenAICompatModel
-from .report import render_report
+from .report import render_compare, render_report
 from .runner import (
     CONDITIONS,
     DEFAULT_RECENCY_DAYS,
@@ -38,12 +40,35 @@ def _build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--n", type=int, default=100, help="number of histories (about 9 questions each)")
     gen.add_argument("--seed", type=int, default=1)
     gen.add_argument("--out", default=DEFAULT_DATA)
+    gen.add_argument(
+        "--split",
+        choices=("dev", "test"),
+        default="dev",
+        help="dev = tune on this; test = disjoint seed stream, for reported numbers",
+    )
+    gen.add_argument(
+        "--difficulty",
+        choices=("easy", "hard"),
+        default="easy",
+        help="hard = implicit/relative date updates and paraphrased questions",
+    )
+    gen.add_argument(
+        "--long",
+        action="store_true",
+        help="20 companies, 12 sessions and extra distractors: 500+ statements per history",
+    )
 
     run = sub.add_parser("run", help="run one retrieval condition, or all of them")
     run.add_argument("--mode", choices=[*CONDITIONS, "all"], default="all")
     run.add_argument("--data", default=DEFAULT_DATA)
     run.add_argument("--out", default=DEFAULT_RESULTS, help="results are merged into this file")
     run.add_argument("--embedder", choices=EMBEDDER_CHOICES, default="fake")
+    run.add_argument(
+        "--extractor",
+        choices=("fake", "ollama", "none"),
+        default="fake",
+        help="fact extractor for the hybrid-extract condition (fake = regex stand-in, offline)",
+    )
     run.add_argument(
         "--model",
         choices=("fake", "openai"),
@@ -78,6 +103,13 @@ def _build_parser() -> argparse.ArgumentParser:
     rep = sub.add_parser("report", help="print the results table (markdown)")
     rep.add_argument("--results", default=DEFAULT_RESULTS)
     rep.add_argument("--out", help="also write the report to this file")
+    rep.add_argument(
+        "--compare",
+        nargs=2,
+        metavar=("A", "B"),
+        help="paired comparison of two conditions: difference with CI, McNemar p",
+    )
+    rep.add_argument("--model", help="with --compare: only results from this model name")
     return parser
 
 
@@ -95,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _generate(args: argparse.Namespace) -> int:
-    dataset = generate(args.n, args.seed)
+    dataset = generate(args.n, args.seed, split=args.split, difficulty=args.difficulty, long=args.long)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(dataset.model_dump_json(indent=1))
@@ -108,18 +140,23 @@ def _run(args: argparse.Namespace) -> int:
     dataset = Dataset.model_validate_json(Path(args.data).read_text())
     model: Model = FakeModel() if args.model == "fake" else OpenAICompatModel()
     embedder = make_embedder(args.embedder)
+    extractor: Extractor | None = (
+        FakeExtractor() if args.extractor == "fake" else make_extractor(args.extractor)
+    )
     names = list(CONDITIONS) if args.mode == "all" else [args.mode]
+    model_name = getattr(model, "name", "fake")
 
     out = Path(args.out)
     kept = _RESULTS.validate_json(out.read_bytes()) if out.exists() else []
-    kept = [r for r in kept if r.condition not in names]  # re-running a condition replaces it
+    # Re-running a condition replaces it for this model only; other models' results stay.
+    kept = [r for r in kept if not (r.condition in names and r.model == model_name)]
     fresh: list[QuestionResult] = []
     for name in names:
         condition = CONDITIONS[name]
         if condition.recency_days is not None:
             condition = dataclasses.replace(condition, recency_days=args.recency_days)
         print(f"running {name} ...", file=sys.stderr)
-        fresh.extend(run_condition(dataset, condition, model, embedder))
+        fresh.extend(run_condition(dataset, condition, model, embedder, extractor))
 
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(_RESULTS.dump_json([*kept, *fresh], indent=1))
@@ -172,7 +209,14 @@ def _ask(args: argparse.Namespace) -> int:
 
 def _report(args: argparse.Namespace) -> int:
     results = _RESULTS.validate_json(Path(args.results).read_bytes())
-    text = render_report(results)
+    if args.compare:
+        try:
+            text = render_compare(results, args.compare[0], args.compare[1], args.model)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    else:
+        text = render_report(results)
     print(text)
     if args.out:
         Path(args.out).write_text(text + "\n")

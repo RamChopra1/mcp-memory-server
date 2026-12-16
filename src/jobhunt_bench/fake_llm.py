@@ -12,7 +12,15 @@ from __future__ import annotations
 
 import re
 
-from .generator import ATTRIBUTES, MONTHS, MULTIHOP_TEMPLATE, TEMPORAL_TEMPLATE, Attribute
+from .generator import (
+    ATTRIBUTES,
+    MONTHS,
+    MULTIHOP_TEMPLATE,
+    MULTIHOP_VARIANTS,
+    TEMPORAL_TEMPLATE,
+    TEMPORAL_VARIANTS,
+    Attribute,
+)
 from .llm import Recall
 
 UNKNOWN = "I don't know"
@@ -27,18 +35,38 @@ def _template_regex(template: str, **groups: str) -> re.Pattern[str]:
 
 
 _COMPANY = r"([A-Za-z]+)"
-_QUESTION_PATTERNS = {name: _template_regex(attr.question, co=_COMPANY) for name, attr in ATTRIBUTES.items()}
-_TEMPORAL_PATTERN = _template_regex(TEMPORAL_TEMPLATE, a=_COMPANY, b=_COMPANY)
+_QUESTION_PATTERNS = {
+    name: [_template_regex(q, co=_COMPANY) for q in (attr.question, *attr.question_variants)]
+    for name, attr in ATTRIBUTES.items()
+}
+_TEMPORAL_PATTERNS = [
+    _template_regex(t, a=r"(?P<a>[A-Za-z]+)", b=r"(?P<b>[A-Za-z]+)")
+    for t in (TEMPORAL_TEMPLATE, *TEMPORAL_VARIANTS)
+]
 _PHRASES = {attr.phrase: name for name, attr in ATTRIBUTES.items()}
-_MULTIHOP_PATTERN = _template_regex(
-    MULTIHOP_TEMPLATE, phrase="(" + "|".join(map(re.escape, _PHRASES)) + ")", person=r"([A-Za-z ]+)"
-)
+_MULTIHOP_PATTERNS = [
+    _template_regex(
+        t,
+        phrase="(?P<phrase>" + "|".join(map(re.escape, _PHRASES)) + ")",
+        person=r"(?P<person>[A-Za-z ]+)",
+    )
+    for t in (MULTIHOP_TEMPLATE, *MULTIHOP_VARIANTS)
+]
 
 
 def _extract(attribute: Attribute, company: str, memories: list[str]) -> str | None:
     """Value from the best-ranked memory that states this attribute for this company."""
-    templates = [attribute.fact] + ([attribute.update] if attribute.update else [])
+    templates = [
+        attribute.fact,
+        *([attribute.update] if attribute.update else []),
+        *attribute.update_variants,
+    ]
+    fact = re.compile(
+        rf"fact: {re.escape(company.lower())} {re.escape(attribute.phrase)} = ({attribute.value_re})"
+    )
     for text in memories:
+        if match := fact.search(text):  # an extracted fact wins over re-reading the sentence
+            return match.group(1)
         for template in templates:
             pattern = _template_regex(template, co=re.escape(company), v=attribute.value_re)
             match = pattern.search(text)
@@ -56,15 +84,17 @@ class FakeModel:
     """Implements :class:`jobhunt_bench.llm.Model` with no network."""
 
     def answer(self, question: str, recall: Recall) -> str:
-        if match := _TEMPORAL_PATTERN.fullmatch(question):
-            return self._temporal(match.group(1), match.group(2), recall)
-        if match := _MULTIHOP_PATTERN.fullmatch(question):
-            return self._multihop(_PHRASES[match.group(1)], match.group(2), recall)
-        for name, pattern in _QUESTION_PATTERNS.items():
+        for pattern in _TEMPORAL_PATTERNS:
             if match := pattern.fullmatch(question):
-                company = match.group(1)
-                value = _extract(ATTRIBUTES[name], company, recall(question))
-                return value or UNKNOWN
+                return self._temporal(match["a"], match["b"], recall)
+        for pattern in _MULTIHOP_PATTERNS:
+            if match := pattern.fullmatch(question):
+                return self._multihop(_PHRASES[match["phrase"]], match["person"], recall)
+        for name, patterns in _QUESTION_PATTERNS.items():
+            for pattern in patterns:
+                if match := pattern.fullmatch(question):
+                    value = _extract(ATTRIBUTES[name], match.group(1), recall(question))
+                    return value or UNKNOWN
         return UNKNOWN
 
     def _temporal(self, a: str, b: str, recall: Recall) -> str:

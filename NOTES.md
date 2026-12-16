@@ -112,3 +112,42 @@ Left: Opus code review not done yet; never connected to Claude Desktop or a real
 (explicit `subject` is the reliable path); benchmark is too easy for keyword search (templates share words with questions)
 and its CIs should use a cluster bootstrap over histories; plan item N3 (tool-use accuracy) not measured.
 No git repo or commits yet. Commits must be authored by ram only, no Co-Authored-By trailer.
+
+## v2
+
+- **Test split uses string seeds** (`test/{seed}/{i}` against `{seed}/{i}` for dev), so the streams cannot
+  collide whatever the seed, instead of a numeric offset that some dev seed would eventually hit.
+  `tests/test_generator_v2.py` pins hashes of `generate(10, 1)` and `generate(3, 7)` taken before the
+  change: the easy/dev/non-long path must not consume the RNG differently.
+- **Relative updates need two gold utterances** (the original fact and the update), since the answer is
+  computed from both. New dates are drawn so they never equal another date in the history, which keeps
+  temporal answers unambiguous. Hard data draws dates from a wider window (Jan 1 offset 120-361).
+- **Hard `updated` questions carry `subtype`** (`relative`/`absolute`); easy data leaves it `None`.
+  Hard absolute updates avoid the v1 cue words ("Update:", "moved to", "rescheduled to").
+- **`--long`** lifts the pools: extra chatter/mentions are only used when more than the v1 pools hold, so
+  default datasets still draw from the v1 lists. Companies are capped at 30.
+- **Fake model** reads the paraphrased questions and absolute updates from the same templates, and returns
+  the old date for relative updates (it is a plumbing check, not a reasoner). It never reads gold answers.
+- **Stats**: `paired_bootstrap` resamples histories and keeps each question's pair together; `mcnemar_exact`
+  is two-sided, `min(1, 2 * P(X <= min(b, c)))`. `report --compare` fails with exit code 2 when a condition
+  is missing, and when results hold several models without `--model` (reads `model` with `getattr`).
+
+- Extraction prompt asks for JSON `{"facts": [...]}`, tells the model to reuse attribute wording from the known facts and to
+  compute absolute values for relative updates. Attribute naming drift in real models is the main risk: if the model says
+  "deadline" once and "application deadline" later, superseding silently misses (the memory is still kept).
+- `known` = active facts whose entity string occurs in the text (substring, lowercase).
+- fake extractor uses year 2026 for date arithmetic (the generator's year).
+
+### v2 review pass (Opus)
+
+- **The extraction condition first scored exactly the same as hybrid.** The fake extractor only knew the v1
+  templates and its own invented relative phrasings, not the generator's hard ones, and the fake model never
+  read the `[fact: ...]` suffix. Now both build their rules from the generator's template lists (one source of
+  truth) and a test runs every hard template through the extractor. Offline, `hybrid-extract` beats `hybrid`
+  by +0.27 overall (+0.55 on updated questions, McNemar p < 0.001), which is the plumbing showing it can work;
+  whether a real model extracts as well is the Mac run's question.
+- **Superseding on any shared fact key could lose data**: a note holding a deadline and an interview date was
+  hidden by a later deadline-only change. Now a memory is superseded only when the new one restates all its facts.
+- `known` facts matched entities by substring ("ai" inside "email"); now by whole words.
+- The report splits tables per model and adds a cost table (latency, tokens, calls) when results hold
+  more than one model.

@@ -17,6 +17,7 @@ from pydantic import Field
 from . import __version__
 from .db import DEFAULT_DB_PATH, connect
 from .embedders import EMBEDDER_CHOICES, Embedder, make_embedder
+from .extract import EXTRACTOR_CHOICES, Extractor, make_extractor
 from .jobs import Clock, Contact, JobStore, Posting, Status, utc_now
 from .memory import Memory, MemoryStore, Mode, RecallHit, RememberResult
 
@@ -31,12 +32,15 @@ IsoDate = Annotated[str, Field(description="ISO date, YYYY-MM-DD, e.g. 2026-01-2
 
 
 def create_server(
-    db_path: str = ":memory:", embedder: Embedder | None = None, clock: Clock = utc_now
+    db_path: str = ":memory:",
+    embedder: Embedder | None = None,
+    clock: Clock = utc_now,
+    extractor: Extractor | None = None,
 ) -> MCPServer:
     """Build the server around a SQLite file. ``:memory:`` is handy for tests."""
     conn = connect(db_path)
     jobs = JobStore(conn, clock)
-    memory = MemoryStore(conn, embedder, clock)
+    memory = MemoryStore(conn, embedder, clock, extractor)
     mcp = MCPServer("jobhunt", instructions=INSTRUCTIONS, version=__version__)
 
     def tool(fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
@@ -228,6 +232,12 @@ def main(argv: list[str] | None = None) -> None:
         default=None,
         help="memory embedder (default: $JOBHUNT_EMBEDDER or none = keyword search only)",
     )
+    parser.add_argument(
+        "--extractor",
+        choices=EXTRACTOR_CHOICES,
+        default=None,
+        help="fact extractor for remember (default: $JOBHUNT_EXTRACTOR or none = word-overlap heuristic)",
+    )
     parser.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
     parser.add_argument("--host", default="127.0.0.1", help="streamable-http only")
     parser.add_argument("--port", type=int, default=8000, help="streamable-http only")
@@ -235,7 +245,7 @@ def main(argv: list[str] | None = None) -> None:
 
     # stdout carries the protocol on stdio, so logs go to stderr (the default handler).
     logging.basicConfig(level=logging.INFO)
-    server = create_server(args.db, make_embedder(args.embedder))
+    server = create_server(args.db, make_embedder(args.embedder), extractor=make_extractor(args.extractor))
     if args.transport == "stdio":
         server.run("stdio")
     else:

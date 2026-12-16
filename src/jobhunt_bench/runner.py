@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -10,7 +11,8 @@ from pydantic import BaseModel
 
 from jobhunt_mcp.db import connect
 from jobhunt_mcp.embedders import Embedder
-from jobhunt_mcp.memory import MemoryStore, Mode, RecallHit
+from jobhunt_mcp.extract import Extractor
+from jobhunt_mcp.memory import Memory, MemoryStore, Mode, RecallHit
 
 from .generator import Dataset, History, Question, QuestionType, session_datetime
 from .llm import Model
@@ -27,6 +29,7 @@ class Condition:
     mode: Mode | None  # None = no memory baseline
     recency_days: float | None = None
     supersede: bool = True
+    extract: bool = False  # hand remember() the extractor
 
 
 CONDITIONS: dict[str, Condition] = {
@@ -38,6 +41,7 @@ CONDITIONS: dict[str, Condition] = {
         Condition("hybrid", "hybrid"),
         Condition("hybrid-recency", "hybrid", DEFAULT_RECENCY_DAYS),
         Condition("hybrid-no-supersede", "hybrid", supersede=False),
+        Condition("hybrid-extract", "hybrid", extract=True),
     )
 }
 
@@ -59,6 +63,19 @@ class QuestionResult(BaseModel):
     correct: bool
     prediction: str
     searches: list[Search] | None = None  # None in results saved before searches were recorded
+    model: str = "fake"
+    latency_ms: float | None = None  # wall time of model.answer, including memory searches
+    prompt_tokens: int | None = None  # summed over the model calls for this answer
+    completion_tokens: int | None = None
+    model_calls: int | None = None
+
+
+def render_memory(memory: Memory) -> str:
+    """What the model sees for a memory: its text, plus extracted facts when there are any."""
+    if not memory.facts:
+        return memory.text
+    facts = "; ".join(f"fact: {f.render()}" for f in memory.facts)
+    return f"{memory.text} [{facts}]"
 
 
 def run_condition(
@@ -66,25 +83,38 @@ def run_condition(
     condition: Condition,
     model: Model,
     embedder: Embedder | None,
+    extractor: Extractor | None = None,
 ) -> list[QuestionResult]:
     """Run every question of every history under one condition."""
     results: list[QuestionResult] = []
     for history in dataset.histories:
-        results.extend(_run_history(history, condition, model, embedder))
+        results.extend(_run_history(history, condition, model, embedder, extractor))
     return results
 
 
 def _run_history(
-    history: History, condition: Condition, model: Model, embedder: Embedder | None
+    history: History,
+    condition: Condition,
+    model: Model,
+    embedder: Embedder | None,
+    extractor: Extractor | None,
 ) -> list[QuestionResult]:
-    store = build_store(history, condition, embedder)
+    store = build_store(history, condition, embedder, extractor)
     asked_at = session_datetime(history.question_date, 0)
     return [_run_question(history, q, store, condition, model, asked_at) for q in history.questions]
 
 
-def build_store(history: History, condition: Condition, embedder: Embedder | None) -> MemoryStore:
-    """A fresh memory holding everything said in the history (empty for the no-memory baseline)."""
-    store = MemoryStore(connect(":memory:"), embedder)
+def build_store(
+    history: History,
+    condition: Condition,
+    embedder: Embedder | None,
+    extractor: Extractor | None = None,
+) -> MemoryStore:
+    """A fresh memory holding everything said in the history (empty for the no-memory baseline).
+
+    The extractor is used only by conditions that ask for it (``hybrid-extract``).
+    """
+    store = MemoryStore(connect(":memory:"), embedder, extractor=extractor if condition.extract else None)
     if condition.mode is not None:
         for session in history.sessions:
             for index, utterance in enumerate(session.utterances):
@@ -98,10 +128,15 @@ def build_store(history: History, condition: Condition, embedder: Embedder | Non
 
 
 def ask_one(
-    history: History, question: Question, condition: Condition, model: Model, embedder: Embedder | None
+    history: History,
+    question: Question,
+    condition: Condition,
+    model: Model,
+    embedder: Embedder | None,
+    extractor: Extractor | None = None,
 ) -> QuestionResult:
     """Answer a single question, for debugging one case by hand."""
-    store = build_store(history, condition, embedder)
+    store = build_store(history, condition, embedder, extractor)
     asked_at = session_datetime(history.question_date, 0)
     return _run_question(history, question, store, condition, model, asked_at)
 
@@ -127,11 +162,16 @@ def _run_question(
     searches: list[Search] = []
 
     def recall(query: str) -> list[str]:
-        found = [] if condition.mode is None else [hit.memory.text for hit in search(query, RECALL_K)]
+        found = (
+            [] if condition.mode is None else [render_memory(hit.memory) for hit in search(query, RECALL_K)]
+        )
         searches.append(Search(query=query, found=found))
         return found
 
+    started = time.perf_counter()
     prediction = model.answer(question.question, recall)
+    latency_ms = (time.perf_counter() - started) * 1000
+    usage = getattr(model, "last_usage", None)
     return QuestionResult(
         condition=condition.name,
         history_id=history.id,
@@ -142,6 +182,11 @@ def _run_question(
         correct=is_correct(prediction, question.answer),
         prediction=prediction,
         searches=searches,
+        model=getattr(model, "name", "fake"),
+        latency_ms=latency_ms,
+        prompt_tokens=usage.prompt_tokens if usage else None,
+        completion_tokens=usage.completion_tokens if usage else None,
+        model_calls=usage.calls if usage else None,
     )
 
 

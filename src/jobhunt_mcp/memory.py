@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from . import retrieval
 from .db import has_fts
 from .embedders import Embedder
+from .extract import Extractor, Fact
 from .jobs import Clock, utc_now
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,7 @@ class Memory(BaseModel):
     created_at: str
     updated_at: str
     superseded_by: int | None = None
+    facts: list[Fact] = []
 
 
 class RecallHit(BaseModel):
@@ -60,15 +62,22 @@ def _clean_tags(tags: Sequence[str] | None) -> list[str]:
 class MemoryStore:
     """Memories in SQLite, searchable by BM25 keywords, embeddings, or both fused.
 
-    ``embedder`` is optional; without it only keyword mode works.
+    ``embedder`` is optional; without it only keyword mode works. ``extractor`` is optional too:
+    with it, ``remember`` pulls (entity, attribute, value) facts out of the text and supersedes
+    on that key instead of the word-overlap heuristic.
     """
 
     def __init__(
-        self, conn: sqlite3.Connection, embedder: Embedder | None = None, clock: Clock = utc_now
+        self,
+        conn: sqlite3.Connection,
+        embedder: Embedder | None = None,
+        clock: Clock = utc_now,
+        extractor: Extractor | None = None,
     ) -> None:
         self.conn = conn
         self.embedder = embedder
         self.clock = clock
+        self.extractor = extractor
         self.use_fts = has_fts(conn)
 
     # -- writing ------------------------------------------------------------------
@@ -88,6 +97,9 @@ class MemoryStore:
         Without one, active memories judged to be about the same thing by
         :func:`retrieval.same_subject` are replaced. Replaced memories stay in the
         database (``superseded_by`` points at the new one) but drop out of recall.
+        With an extractor, memories holding a fact with the same (entity, attribute) as one
+        extracted from ``text`` are replaced instead; the heuristic is the fallback when
+        no facts come out. An explicit ``subject`` always wins.
         """
         text = text.strip()
         if not text:
@@ -96,7 +108,13 @@ class MemoryStore:
         stamp = (created_at or self.clock()).isoformat(timespec="seconds")
         tag_list = _clean_tags(tags)
 
-        old_ids = self._find_conflicts(text, subject) if supersede else []
+        facts = self._extract_facts(text)
+        if not supersede:
+            old_ids = []
+        elif subject or not facts:
+            old_ids = self._find_conflicts(text, subject)
+        else:
+            old_ids = self._find_fact_conflicts(facts)
         cursor = self.conn.execute(
             "INSERT INTO memories (text, tags, source, subject, created_at, updated_at)"
             " VALUES (?, ?, ?, ?, ?, ?)",
@@ -108,6 +126,10 @@ class MemoryStore:
                 "INSERT INTO memories_fts (rowid, text, tags) VALUES (?, ?, ?)",
                 (new_id, text, " ".join(tag_list)),
             )
+        self.conn.executemany(
+            "INSERT INTO facts (memory_id, entity, attribute, value) VALUES (?, ?, ?, ?)",
+            [(new_id, f.entity, f.attribute, f.value) for f in facts],
+        )
         if old_ids:
             marks = ", ".join("?" for _ in old_ids)
             self.conn.execute(
@@ -135,6 +157,51 @@ class MemoryStore:
         self.conn.commit()
         return memory
 
+    def _extract_facts(self, text: str) -> list[Fact]:
+        """Facts from the extractor, one per (entity, attribute); [] on any failure."""
+        if self.extractor is None:
+            return []
+        try:
+            found = self.extractor.extract(text, self._known_facts(text))
+        except Exception:
+            logger.warning("Fact extraction failed; storing the memory without facts", exc_info=True)
+            return []
+        return list({f.key: f for f in found}.values())
+
+    def _known_facts(self, text: str) -> list[Fact]:
+        """Active facts about every entity that the text mentions."""
+        lowered = text.lower()
+        rows = self.conn.execute(
+            "SELECT f.entity, f.attribute, f.value FROM facts f JOIN memories m ON m.id = f.memory_id"
+            " WHERE m.superseded_by IS NULL ORDER BY m.id"
+        )
+        words = set(retrieval.tokenize(lowered))
+        return [Fact(**dict(row)) for row in rows if set(retrieval.tokenize(row["entity"])) <= words]
+
+    def _find_fact_conflicts(self, facts: list[Fact]) -> list[int]:
+        """Active memories whose facts are all restated by ``facts``.
+
+        A memory that also holds a fact the new text does not mention ("Acme: deadline Dec 2,
+        interview Dec 5" followed by a deadline change) stays active, so the interview date is
+        not lost.
+        """
+        new_keys = {f.key for f in facts}
+        marks = " OR ".join("(f.entity = ? AND f.attribute = ?)" for _ in new_keys)
+        rows = self.conn.execute(
+            "SELECT DISTINCT m.id FROM facts f JOIN memories m ON m.id = f.memory_id"
+            f" WHERE m.superseded_by IS NULL AND ({marks})",
+            [part for key in new_keys for part in key],
+        ).fetchall()
+        candidates = [row["id"] for row in rows]
+        old_keys: dict[int, set[tuple[str, str]]] = {i: set() for i in candidates}
+        if candidates:
+            id_marks = ", ".join("?" for _ in candidates)
+            for row in self.conn.execute(
+                f"SELECT memory_id, entity, attribute FROM facts WHERE memory_id IN ({id_marks})", candidates
+            ):
+                old_keys[row["memory_id"]].add((row["entity"], row["attribute"]))
+        return sorted(i for i, keys in old_keys.items() if keys <= new_keys)
+
     def _find_conflicts(self, text: str, subject: str | None) -> list[int]:
         if subject:
             rows = self.conn.execute(
@@ -150,7 +217,7 @@ class MemoryStore:
         row = self.conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
         if row is None:
             raise ValueError(f"No memory with id {memory_id}")
-        return _row_to_memory(row)
+        return self._with_facts([_row_to_memory(row)])[0]
 
     def list_memories(
         self, tag: str | None = None, include_superseded: bool = False, limit: int = 100
@@ -161,7 +228,7 @@ class MemoryStore:
             f"SELECT * FROM memories m WHERE {where} ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
             (*params, limit),
         )
-        return [_row_to_memory(row) for row in rows]
+        return self._with_facts([_row_to_memory(row) for row in rows])
 
     def recall(
         self,
@@ -300,4 +367,20 @@ class MemoryStore:
             return []
         marks = ", ".join("?" for _ in ids)
         rows = self.conn.execute(f"SELECT * FROM memories WHERE id IN ({marks})", ids)
-        return [_row_to_memory(row) for row in rows]
+        return self._with_facts([_row_to_memory(row) for row in rows])
+
+    def _with_facts(self, memories: list[Memory]) -> list[Memory]:
+        if not memories:
+            return memories
+        by_id = {m.id: m for m in memories}
+        marks = ", ".join("?" for _ in by_id)
+        rows = self.conn.execute(
+            f"SELECT memory_id, entity, attribute, value FROM facts WHERE memory_id IN ({marks})"
+            " ORDER BY rowid",
+            list(by_id),
+        )
+        for row in rows:
+            by_id[row["memory_id"]].facts.append(
+                Fact(**{k: row[k] for k in ("entity", "attribute", "value")})
+            )
+        return memories

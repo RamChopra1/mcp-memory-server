@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Protocol
 
 import httpx
@@ -38,7 +39,29 @@ RECALL_TOOL = {
 }
 
 
+@dataclass
+class Usage:
+    """Totals over the model calls made for one answer. Tokens are None if the server reported none."""
+
+    calls: int = 0
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+
+    def add(self, usage: object) -> None:
+        """Count one call; ``usage`` is the response's ``usage`` object, which may be absent."""
+        self.calls += 1
+        if not isinstance(usage, dict):
+            return
+        for field, key in (("prompt_tokens", "prompt_tokens"), ("completion_tokens", "completion_tokens")):
+            value = usage.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                setattr(self, field, (getattr(self, field) or 0) + value)
+
+
 class Model(Protocol):
+    """``answer`` is required. Optional attributes: ``name`` (recorded in results; default "fake")
+    and ``last_usage`` (a :class:`Usage` for the last answer)."""
+
     def answer(self, question: str, recall: Recall) -> str: ...
 
 
@@ -63,7 +86,9 @@ class OpenAICompatModel:
         self.api_key = api_key or os.environ.get("LLM_API_KEY", "none")
         self.max_steps = max_steps
         self.client = client or httpx.Client(timeout=120.0)
+        self.name = self.model
         self.last_messages: list[dict] = []  # the full exchange for the last question, for debugging
+        self.last_usage = Usage()  # token and call totals for the last answer
 
     def answer(self, question: str, recall: Recall) -> str:
         messages: list[dict] = [
@@ -71,6 +96,7 @@ class OpenAICompatModel:
             {"role": "user", "content": question},
         ]
         self.last_messages = messages
+        self.last_usage = Usage()
         for _ in range(self.max_steps):
             message = self._chat(messages, with_tools=True)
             messages.append(message)
@@ -119,4 +145,6 @@ class OpenAICompatModel:
             headers={"Authorization": f"Bearer {self.api_key}"},
         )
         response.raise_for_status()
-        return response.json()["choices"][0]["message"]
+        body = response.json()
+        self.last_usage.add(body.get("usage"))
+        return body["choices"][0]["message"]

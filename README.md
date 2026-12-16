@@ -1,9 +1,31 @@
 # jobhunt-mcp
 
+[![tests](https://github.com/RamChopra1/mcp-memory-server/actions/workflows/tests.yml/badge.svg)](https://github.com/RamChopra1/mcp-memory-server/actions/workflows/tests.yml)
+
 An [MCP](https://modelcontextprotocol.io) server that gives Claude Desktop, Claude Code or any
 other MCP client tools for a job hunt (saved postings, contacts, deadlines) plus a **long-term
 memory** that survives across sessions. A benchmark, `jobhunt-bench`, measures whether the right
 memory comes back and whether the answer is right, with ablations over retrieval modes.
+
+## At a glance
+
+- **What:** an MCP server (job postings, contacts, deadlines, long-term memory) that plugs into
+  Claude Desktop or Claude Code, plus a benchmark that measures whether memory actually helps.
+- **Result so far:** with memory, a local 8B model (llama3.1) answers 66-75% of questions about
+  earlier sessions correctly; without it, 1%. [Details below](#results-with-a-real-model-llama31-8b--nomic-embed-text-via-ollama-macbook-20-histories-180-questions).
+- **v2:** a held-out test split, harder data (updates worded as "pushed back a week"), paired
+  significance tests, LLM fact extraction, and per-model latency and token costs.
+
+```mermaid
+flowchart LR
+    C[MCP client<br/>Claude Desktop / Code] -- stdio or HTTP --> S[server.py]
+    S --> J[jobs.py<br/>postings, contacts]
+    S --> M[memory.py<br/>remember / recall / forget]
+    M --> X[extract.py<br/>facts: entity, attribute, value]
+    M --> R[retrieval.py<br/>BM25 + embeddings, RRF]
+    J & M & X & R --> D[(SQLite<br/>FTS5, vectors, facts)]
+    B[jobhunt-bench<br/>generate, run, report] --> M
+```
 
 ## Why
 
@@ -37,6 +59,13 @@ Optional embedders:
 
 Settings: `JOBHUNT_DB` (default `~/.jobhunt-mcp/jobhunt.db`), `JOBHUNT_EMBEDDER`, or the flags
 `--db`, `--embedder`. See `.env.example`.
+
+**Fact extraction (optional, off by default).** `JOBHUNT_EXTRACTOR=ollama` (or `--extractor ollama`)
+makes `remember` ask a local model (`EXTRACTOR_MODEL`, default `llama3.1`, at `OLLAMA_BASE_URL`) for
+`(entity, attribute, value)` facts. A new memory then supersedes active memories that hold the same
+(entity, attribute), and relative updates ("pushed the deadline back a week") are resolved against
+the known facts. Facts show up in `recall` and `list_memories`. An explicit `subject` still wins; if
+extraction fails or finds nothing, the word-overlap heuristic applies and the memory is stored anyway.
 
 ## Connect it to a client
 
@@ -124,6 +153,10 @@ Resources: `jobs://postings` (all postings) and `jobs://deadlines` (open deadlin
   history and are hidden from `recall` unless asked for. The tool description tells the model to
   pass a `subject` for facts that can change, which is the reliable path; the word-overlap
   heuristic is a fallback.
+- **Facts** (optional extractor): each memory is also stored as `(entity, attribute, value)` facts.
+  A new memory supersedes older ones only when it restates *all* of their facts, so "Acme deadline is
+  now Dec 9" hides "Acme deadline is Dec 2" but not a note that also held the interview date. The
+  extractor sees the current facts, so "pushed back a week" becomes an absolute date.
 
 ## Benchmark
 
@@ -139,6 +172,15 @@ needs a slow re-run.
 `jobhunt-bench ask --history 0 --question 3` answers one question with the real model and
 prints the whole exchange (prompt, tool calls, tool replies, answer), for debugging one case.
 
+`generate` flags: `--split dev|test` (default `dev`; `test` draws from a disjoint seed stream, so the
+same `--seed` never gives overlapping histories: tune on dev, report on test), `--difficulty easy|hard`
+(`hard` words some date updates relative to the old value, "Acme pushed the application deadline back a
+week", and paraphrases the questions) and `--long` (20 companies, 12 sessions, 500+ statements per
+history). The defaults reproduce the v1 dataset exactly. `jobhunt-bench report --compare A B` matches two
+conditions on the same questions and prints accuracies, their difference with a paired cluster-bootstrap
+95% interval, McNemar's exact p and the discordant counts, overall and per question type
+(`--model NAME` picks one model when the results hold several).
+
 **Data.** Each history is six sessions of short statements about six companies (recruiter,
 deadline, interview date, location, pay). About 40% of dates are changed in a later session
 ("Update: the Acme application deadline moved to Nov 9."). Distractors: mentions of a company that
@@ -153,7 +195,14 @@ state no fact, and off-topic chatter. After the last session, ~9 questions are a
 
 **Conditions** (`--mode`): `none` (no-memory baseline), `keyword`, `embedding`, `hybrid`,
 `hybrid-recency` (time constant `--recency-days`, default 180), `hybrid-no-supersede`
-(hybrid with conflict handling off). `--embedder` defaults to `fake`; `--model` defaults to `fake`.
+(hybrid with conflict handling off), `hybrid-extract` (hybrid plus fact extraction and superseding on
+the fact key; `--extractor fake|ollama|none`, default `fake`, a regex stand-in built from the generator
+templates; the model sees "text [fact: entity attribute = value]"). `--embedder` defaults to `fake`; `--model` defaults to `fake`.
+
+**Per-model results.** Each result records `model` (`$LLM_MODEL`, or `fake`), `latency_ms`,
+`prompt_tokens`, `completion_tokens` and `model_calls` (summed over the tool loop; tokens are empty if
+the server reports no `usage`). Re-running a condition replaces only that (condition, model), so two
+models can share one `results.json`.
 
 **Metrics.** *recall@k*: fraction of the gold memories (the statements needed to answer) found
 in the top k when searching with the question text; because that is one search, multi-hop recall
@@ -222,7 +271,7 @@ Numbers for real models come from running the commands above on your machine.
 ## Development
 
 ```bash
-uv run pytest          # 89 tests, offline
+uv run pytest          # 140 tests, offline (CI runs them on Python 3.11 and 3.13)
 uv run ruff check .
 ```
 
