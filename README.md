@@ -169,6 +169,37 @@ histories (2000 resamples, seeded), because questions about one history are corr
 LLM_MODEL=llama3.1 uv run jobhunt-bench run --model openai --embedder ollama
 ```
 
+### Results with a real model (llama3.1 8B + nomic-embed-text via Ollama, MacBook, 20 histories, 180 questions)
+
+Answer accuracy, 95% cluster-bootstrap intervals over histories (`jobhunt-bench generate --n 20 --seed 1`):
+
+| mode | all | single | updated | multi-hop | temporal |
+| --- | --- | --- | --- | --- | --- |
+| none (no memory) | 0.01 [0.00, 0.02] | 0.00 | 0.00 | 0.00 | 0.03 |
+| keyword | 0.66 [0.62, 0.71] | 1.00 | 1.00 | 0.12 | 0.35 |
+| embedding | **0.75** [0.71, 0.79] | 1.00 | 1.00 | **0.47** | 0.40 |
+| hybrid | 0.72 [0.67, 0.78] | 1.00 | 1.00 | 0.35 | 0.40 |
+| hybrid-recency (180 d) | 0.63 [0.56, 0.69] | 0.78 | 0.97 | 0.30 | 0.38 |
+| hybrid-no-supersede | 0.68 [0.64, 0.72] | 1.00 | 1.00 | 0.20 | 0.38 |
+
+What it shows:
+
+- **Memory is the difference between 1% and 66-75%.** With no memory the model almost always says it
+  does not know, as it should.
+- **Single and updated facts are solved** by every mode without recency weighting.
+- **Superseding did not matter for a real model here**: with both the old and the new date retrieved,
+  llama3.1 still picked the update every time, because the update says "moved to" or "rescheduled to".
+  The fake model could not do that (0.00 without superseding). Superseding should matter more when updates
+  are not worded as updates; this dataset does not test that.
+- **Multi-hop is where retrieval mode matters**: embedding 0.47 vs keyword 0.12, though the intervals are
+  wide at 40 questions.
+- **Temporal questions fail on reasoning, not retrieval**: recall@5 is 1.00, but an 8B model compares
+  two dates correctly only ~40% of the time.
+- **Recency weighting hurts again**, as it did offline.
+
+Limits: one small model, 20 templated histories, prompt tuned on this run (see NOTES.md). Treat these as
+a first real measurement, not a leaderboard.
+
 ### Results with the fake embedder and fake model (seed 1, 899 questions)
 
 These are plumbing results, **not** evidence about real models: the fake embedder is a hashed

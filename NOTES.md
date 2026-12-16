@@ -92,6 +92,9 @@ the stdio client is `mcp.Client(StdioServerParameters(...))`. I read the install
   and temporal ones, where it answered the earlier *date* ("Nov 21") instead of the company. Both are
   prompt-following limits of an 8B model, not retrieval. The prompt now spells out the second search
   and what form each answer takes. A bigger model may not need this; comparing them is worth a row.
+- **Final run with that prompt: 0.66 (keyword) to 0.75 (embedding)**, from 0.01 with no memory. Table and
+  reading in the README. Surprise: superseding made no difference for the real model, which reads "moved
+  to" itself. The prompt was tuned on the same dataset it was scored on; a fresh seed would be a fairer test.
 
 ## Not done / left as is
 
