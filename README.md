@@ -1,0 +1,203 @@
+# jobhunt-mcp
+
+An [MCP](https://modelcontextprotocol.io) server that gives Claude Desktop, Claude Code or any
+other MCP client tools for a job hunt (saved postings, contacts, deadlines) plus a **long-term
+memory** that survives across sessions. A benchmark, `jobhunt-bench`, measures whether the right
+memory comes back and whether the answer is right, with ablations over retrieval modes.
+
+## Why
+
+Chat assistants forget everything between sessions, and "remember this" features are usually a
+black box. This project is a small, inspectable version: one local SQLite file, three retrieval
+modes you can compare, supersede-on-conflict so "deadline moved to Jan 20" replaces "Jan 15",
+and a seeded benchmark so changes to retrieval can be measured instead of guessed.
+
+Nothing leaves your machine. Embeddings are optional; with none configured, memory search is
+SQLite FTS5 BM25.
+
+## Install
+
+Needs Python 3.11+ and [uv](https://docs.astral.sh/uv/).
+
+```bash
+git clone <this repo> && cd mcp-memory-server
+uv sync                      # core: keyword memory, no ML dependencies
+uv run pytest                # all tests run offline
+uv run jobhunt-mcp --help
+```
+
+Optional embedders:
+
+| `JOBHUNT_EMBEDDER` | Needs |
+| --- | --- |
+| `none` (default) | nothing: keyword (BM25) search only |
+| `ollama` | a running [Ollama](https://ollama.com) with `ollama pull nomic-embed-text` (override with `OLLAMA_EMBED_MODEL`, `OLLAMA_BASE_URL`) |
+| `sentence-transformers` | `uv sync --extra sentence-transformers` (large download; model from `ST_MODEL`) |
+| `fake` | nothing; a hashing embedder for tests and demos, not semantic |
+
+Settings: `JOBHUNT_DB` (default `~/.jobhunt-mcp/jobhunt.db`), `JOBHUNT_EMBEDDER`, or the flags
+`--db`, `--embedder`. See `.env.example`.
+
+## Connect it to a client
+
+The server speaks MCP over **stdio** by default. `uv --directory ... run jobhunt-mcp` works from
+any working directory.
+
+### Claude Desktop
+
+Edit `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`,
+Windows: `%APPDATA%\Claude\claude_desktop_config.json`; or Settings > Developer > Edit Config) and add the server
+under `mcpServers`. Use the absolute path to this folder and restart Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "jobhunt": {
+      "command": "uv",
+      "args": ["--directory", "/ABSOLUTE/PATH/TO/mcp-memory-server", "run", "jobhunt-mcp"],
+      "env": {
+        "JOBHUNT_DB": "/Users/you/.jobhunt-mcp/jobhunt.db",
+        "JOBHUNT_EMBEDDER": "ollama"
+      }
+    }
+  }
+}
+```
+
+Drop the `env` block (or set `JOBHUNT_EMBEDDER` to `none`) for keyword-only memory. If Claude
+Desktop cannot find `uv`, use its full path (`which uv`) as `command`. This is the same shape the
+MCP Python SDK writes with its own `mcp install` command.
+
+### Claude Code
+
+```bash
+claude mcp add jobhunt -e JOBHUNT_EMBEDDER=ollama -- \
+  uv --directory /ABSOLUTE/PATH/TO/mcp-memory-server run jobhunt-mcp
+claude mcp list
+```
+
+Put the server name first: `-e` takes several values and would otherwise swallow it. Add
+`--scope project` to write a shareable `.mcp.json` in the current project, or `--scope user` to
+make it available everywhere.
+
+### Streamable HTTP
+
+```bash
+uv run jobhunt-mcp --transport streamable-http --host 127.0.0.1 --port 8000
+# endpoint: http://127.0.0.1:8000/mcp
+claude mcp add --transport http jobhunt http://127.0.0.1:8000/mcp
+```
+
+## Tools
+
+Structured output on every tool; bad input comes back as a readable tool error
+(for example `deadline must be an ISO date like 2026-01-20, got 'Jan 5'`) so the model can retry.
+
+| Tool | What it does |
+| --- | --- |
+| `add_posting` | Save a posting: company, role, link, location, deadline (ISO date), status, notes |
+| `update_posting` | Change any fields of a posting by id |
+| `list_postings` | List postings, filter by status or company |
+| `search_postings` | Substring search over company, role, location, notes |
+| `upcoming_deadlines` | Open postings with a deadline in the next N days (default 14) |
+| `add_contact` | Save a person: name, company, how met, last contact |
+| `update_contact` | Change contact fields, e.g. after you talk to them |
+| `list_contacts` | List contacts, optionally by company |
+| `remember` | Store a fact (text, tags, optional `subject`); supersedes older facts on the same subject |
+| `recall` | Search memory: `query`, `k`, `mode` (keyword / embedding / hybrid), `recency_days`, `tag` |
+| `forget` | Delete a memory by id (memories it had superseded become active again) |
+| `list_memories` | List memories newest first, filter by tag, optionally include superseded ones |
+
+Resources: `jobs://postings` (all postings) and `jobs://deadlines` (open deadlines in the next 30 days), both JSON.
+
+### How memory works
+
+- **Keyword**: SQLite FTS5 BM25 with Porter stemming. If this Python's SQLite lacks FTS5 the
+  server falls back to an equivalent pure-Python BM25 (no stemming) and still works.
+- **Embedding**: cosine similarity over float32 vectors stored as blobs, computed with numpy.
+  Vectors are keyed by embedder name; switching embedders re-embeds lazily on the next recall.
+- **Hybrid**: reciprocal rank fusion of the two rankings, `score = sum 1 / (60 + rank)`.
+- **Recency** (optional): multiplies a score by `exp(-age_days / recency_days)`.
+- **Conflicts**: `remember` marks older active memories as superseded when they have the same
+  explicit `subject`, or (no subject given) when they share at least two content words and at least
+  80% of the shorter memory's content words. Superseded memories stay in the database for
+  history and are hidden from `recall` unless asked for. The tool description tells the model to
+  pass a `subject` for facts that can change, which is the reliable path; the word-overlap
+  heuristic is a fallback.
+
+## Benchmark
+
+```bash
+uv run jobhunt-bench generate --n 100 --seed 1      # bench_out/dataset.json (100 histories, ~900 questions)
+uv run jobhunt-bench run                            # all conditions, fake embedder + fake model, ~20 s
+uv run jobhunt-bench report --out bench_out/report.md
+```
+
+**Data.** Each history is six sessions of short statements about six companies (recruiter,
+deadline, interview date, location, pay). About 40% of dates are changed in a later session
+("Update: the Acme application deadline moved to Nov 9."). Distractors: mentions of a company that
+state no fact, and off-topic chatter. After the last session, ~9 questions are asked:
+
+| Type | Example | Needs |
+| --- | --- | --- |
+| `single` | What does the Quantloop role pay? | one fact |
+| `updated` | What is the Strideforge application deadline? | the newest of two conflicting facts |
+| `multihop` | What is the salary at the company where Jonas Moreau is my recruiter? | two facts, two searches |
+| `temporal` | Which interview is earlier, Cobaltgrid or Junopath? | two dates, compared |
+
+**Conditions** (`--mode`): `none` (no-memory baseline), `keyword`, `embedding`, `hybrid`,
+`hybrid-recency` (time constant `--recency-days`, default 180), `hybrid-no-supersede`
+(hybrid with conflict handling off). `--embedder` defaults to `fake`; `--model` defaults to `fake`.
+
+**Metrics.** *recall@k*: fraction of the gold memories (the statements needed to answer) found
+in the top k when searching with the question text; because that is one search, multi-hop recall
+cannot exceed 0.5 without the second hop. *Answer accuracy*: the model's final answer contains
+the gold answer. Every cell is a mean with a 95% percentile-bootstrap interval from resampling whole
+histories (2000 resamples, seeded), because questions about one history are correlated. The report has one table overall and one per question type.
+
+**Real models.** `--model openai` uses any OpenAI-compatible endpoint (`LLM_BASE_URL`,
+`LLM_API_KEY`, `LLM_MODEL`, e.g. Ollama's `http://localhost:11434/v1`). The model gets a
+`recall_memory` tool and may call it several times. Combine with `--embedder ollama`:
+
+```bash
+LLM_MODEL=llama3.1 uv run jobhunt-bench run --model openai --embedder ollama
+```
+
+### Results with the fake embedder and fake model (seed 1, 899 questions)
+
+These are plumbing results, **not** evidence about real models: the fake embedder is a hashed
+bag of words and the fake model is a regex reader that never guesses, so "no memory" scores 0 by
+construction. What they do show is the harness working and a few retrieval effects:
+
+| mode | recall@1 | recall@5 | answer accuracy |
+| --- | --- | --- | --- |
+| none | n/a | n/a | 0.00 [0.00, 0.00] |
+| keyword | 0.78 [0.78, 0.78] | 0.89 [0.89, 0.89] | 1.00 [0.99, 1.00] |
+| embedding | 0.65 [0.63, 0.67] | 0.80 [0.78, 0.81] | 0.89 [0.87, 0.91] |
+| hybrid | 0.66 [0.64, 0.68] | 0.88 [0.88, 0.89] | 0.98 [0.97, 0.99] |
+| hybrid-recency (180 d) | 0.41 [0.38, 0.43] | 0.74 [0.71, 0.76] | 0.76 [0.74, 0.79] |
+| hybrid-no-supersede | 0.53 [0.52, 0.53] | 0.83 [0.82, 0.84] | 0.65 [0.63, 0.67] |
+
+Conflict handling is the biggest lever (answer accuracy on `updated` questions: 0.97 with it, 0.00
+without). Recency weighting hurts here because every question is about a fact that is weeks old.
+Numbers for real models come from running the commands above on your machine.
+
+## Development
+
+```bash
+uv run pytest          # 84 tests, offline
+uv run ruff check .
+```
+
+The tests include starting the real `jobhunt-mcp` process over stdio and listing/calling its
+tools through an MCP client session.
+
+## Layout
+
+```
+src/jobhunt_mcp/    server.py jobs.py memory.py retrieval.py embedders.py db.py
+src/jobhunt_bench/  generator.py runner.py report.py fake_llm.py llm.py cli.py
+tests/
+```
+
+MIT licensed. See [PLAN.md](PLAN.md) for the design and [NOTES.md](NOTES.md) for what broke.
