@@ -73,6 +73,15 @@ the stdio client is `mcp.Client(StdioServerParameters(...))`. I read the install
   the offline table is a plumbing check; the generator needs more varied wording before its numbers
   mean much.
 
+## First real run (llama3.1 + nomic-embed-text on ram's Mac, 20 histories)
+
+- **The grader, not the model, failed first.** Retrieval was near perfect (recall@5 of 1.00 on `updated`
+  questions) but answer accuracy was 0.00 on every `updated` and `multihop` question. The answer check
+  wanted the exact stored wording, "Nov 9", and a real model writes "November 9th" or "$130,000". The
+  fake model copies the stored text, so offline tests could never catch this. The checker now puts dates
+  and amounts into one canonical form, and `jobhunt-bench rescore` re-grades saved predictions without
+  calling the model again.
+
 ## Not done / left as is
 
 

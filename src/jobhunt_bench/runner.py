@@ -124,11 +124,47 @@ def _recall_at(gold: list[str], retrieved: list[str], k: int) -> float:
     return len(set(gold) & set(retrieved[:k])) / len(gold)
 
 
+_MONTH_NAMES = {
+    "january": "jan", "february": "feb", "march": "mar", "april": "apr", "june": "jun",
+    "july": "jul", "august": "aug", "september": "sep", "sept": "sep", "october": "oct",
+    "november": "nov", "december": "dec",
+}  # fmt: skip
+_MONTHS_ABBR = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_MONTH = "|".join(_MONTHS_ABBR)
+
+
+def _canonical_dates(text: str) -> str:
+    """Write every date as 'nov 9': full month names, ordinals, '9 November' and ISO dates."""
+    text = re.sub(
+        r"\b(\d{4})-(\d{2})-(\d{2})\b",
+        lambda m: f"{_MONTHS_ABBR[int(m[2]) - 1]} {int(m[3])}" if 1 <= int(m[2]) <= 12 else m[0],
+        text,
+    )
+    text = re.sub(r"\b(" + "|".join(_MONTH_NAMES) + r")\b", lambda m: _MONTH_NAMES[m[1]], text)
+    text = re.sub(rf"\b({_MONTH})\.", r"\1", text)
+    text = re.sub(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?(?: of)? ({_MONTH})\b", r"\2 \1", text)
+    text = re.sub(rf"\b({_MONTH}) 0?(\d{{1,2}})(?:st|nd|rd|th)\b", r"\1 \2", text)
+    return re.sub(rf"\b({_MONTH}) 0(\d)\b", r"\1 \2", text)
+
+
+def _canonical_money(text: str) -> str:
+    """Write amounts in thousands as '$130k': '$130,000', '130K', '$130 thousand'."""
+    text = re.sub(r"\$?\b(\d{2,3})[, ]?000\b(?:\.00)?", r"$\1k", text)
+    text = re.sub(r"\$?\b(\d{2,3}) ?(?:k|thousand)\b", r"$\1k", text)
+    return text.replace("$$", "$")
+
+
 def _normalise(text: str) -> str:
-    return re.sub(r"[^a-z0-9$ ]", "", text.lower()).strip()
+    text = _canonical_money(_canonical_dates(text.lower()))
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9$ ]", " ", text)).strip()
 
 
 def is_correct(prediction: str, answer: str) -> bool:
-    """The gold answer appears in the prediction (case and punctuation ignored)."""
+    """The gold answer appears in the prediction.
+
+    Case and punctuation are ignored, and dates and amounts are compared in one canonical
+    form, so 'November 9th' matches 'Nov 9' and '$130,000' matches '$130k'. Real models
+    rarely copy the stored wording; without this, a right answer was scored wrong.
+    """
     pattern = r"(?<![a-z0-9$])" + re.escape(_normalise(answer)) + r"(?![a-z0-9])"
     return re.search(pattern, _normalise(prediction)) is not None

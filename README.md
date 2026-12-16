@@ -133,6 +133,10 @@ uv run jobhunt-bench run                            # all conditions, fake embed
 uv run jobhunt-bench report --out bench_out/report.md
 ```
 
+`jobhunt-bench rescore` re-grades saved predictions with the current answer checker and prints
+a few wrong answers per question type. It makes no model calls, so a change to grading never
+needs a slow re-run.
+
 **Data.** Each history is six sessions of short statements about six companies (recruiter,
 deadline, interview date, location, pay). About 40% of dates are changed in a later session
 ("Update: the Acme application deadline moved to Nov 9."). Distractors: mentions of a company that
@@ -185,7 +189,7 @@ Numbers for real models come from running the commands above on your machine.
 ## Development
 
 ```bash
-uv run pytest          # 84 tests, offline
+uv run pytest          # 86 tests, offline
 uv run ruff check .
 ```
 

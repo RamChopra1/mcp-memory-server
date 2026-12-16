@@ -100,6 +100,17 @@ def test_is_correct_is_case_and_punctuation_insensitive_but_exact_on_tokens():
     assert not is_correct(UNKNOWN, "Nov 21")
 
 
+def test_is_correct_accepts_the_ways_real_models_write_dates_and_pay():
+    for said in ("November 21", "November 21st.", "21 November", "the 21st of Nov", "Nov. 21",
+                 "2026-11-21", "**Nov 21**"):  # fmt: skip
+        assert is_correct(said, "Nov 21"), said
+    for said in ("$130,000", "$130K per year", "130k", "130,000 USD", "$130 thousand"):
+        assert is_correct(said, "$130k"), said
+    assert not is_correct("November 2", "Nov 21")
+    assert not is_correct("$1,300,000", "$130k")
+    assert not is_correct("$13,000", "$130k")
+
+
 def test_fake_model_answers_from_memory_and_never_guesses():
     model = FakeModel()
     memories = [
@@ -313,3 +324,21 @@ def test_cluster_bootstrap_is_wider_when_groups_are_correlated():
     assert clustered.high - clustered.low > naive.high - naive.low
     with pytest.raises(ValueError, match="one label per value"):
         bootstrap_ci(values, groups=groups[:-1])
+
+
+def test_rescore_regrades_saved_predictions_without_a_model(tmp_path, capsys):
+    data, results = tmp_path / "d.json", tmp_path / "r.json"
+    assert cli.main(["generate", "--n", "2", "--seed", "3", "--out", str(data)]) == 0
+    assert cli.main(["run", "--mode", "keyword", "--data", str(data), "--out", str(results)]) == 0
+    saved = results.read_text()
+    # Pretend a real model wrote dates its own way and the old checker marked them wrong.
+    dataset = Dataset.model_validate_json(data.read_text())
+    answers = {q.id: q.answer for h in dataset.histories for q in h.questions}
+    rows = json.loads(saved)
+    for row in rows:
+        row["prediction"] = answers[row["question_id"]].replace("Nov", "November")
+        row["correct"] = False
+    results.write_text(json.dumps(rows))
+    assert cli.main(["rescore", "--data", str(data), "--results", str(results)]) == 0
+    assert all(row["correct"] for row in json.loads(results.read_text()))
+    assert "changed" in capsys.readouterr().out

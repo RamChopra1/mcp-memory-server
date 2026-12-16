@@ -15,7 +15,7 @@ from .fake_llm import FakeModel
 from .generator import Dataset, generate
 from .llm import Model, OpenAICompatModel
 from .report import render_report
-from .runner import CONDITIONS, DEFAULT_RECENCY_DAYS, QuestionResult, run_condition
+from .runner import CONDITIONS, DEFAULT_RECENCY_DAYS, QuestionResult, is_correct, run_condition
 
 DEFAULT_DATA = "bench_out/dataset.json"
 DEFAULT_RESULTS = "bench_out/results.json"
@@ -49,6 +49,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="time constant for the hybrid-recency condition",
     )
 
+    res = sub.add_parser(
+        "rescore", help="re-grade saved predictions with the current answer checker (no model calls)"
+    )
+    res.add_argument("--data", default=DEFAULT_DATA)
+    res.add_argument("--results", default=DEFAULT_RESULTS)
+    res.add_argument(
+        "--show-wrong", type=int, default=5, metavar="N", help="print N wrong answers per question type"
+    )
+
     rep = sub.add_parser("report", help="print the results table (markdown)")
     rep.add_argument("--results", default=DEFAULT_RESULTS)
     rep.add_argument("--out", help="also write the report to this file")
@@ -61,6 +70,8 @@ def main(argv: list[str] | None = None) -> int:
         return _generate(args)
     if args.command == "run":
         return _run(args)
+    if args.command == "rescore":
+        return _rescore(args)
     return _report(args)
 
 
@@ -94,6 +105,26 @@ def _run(args: argparse.Namespace) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(_RESULTS.dump_json([*kept, *fresh], indent=1))
     print(f"Wrote {len(fresh)} results for {', '.join(names)} to {out}")
+    return 0
+
+
+def _rescore(args: argparse.Namespace) -> int:
+    dataset = Dataset.model_validate_json(Path(args.data).read_text())
+    gold = {(h.id, q.id): (q.question, q.answer) for h in dataset.histories for q in h.questions}
+    path = Path(args.results)
+    results = _RESULTS.validate_json(path.read_bytes())
+    changed = 0
+    shown: dict[str, int] = {}
+    for r in results:
+        question, answer = gold[(r.history_id, r.question_id)]
+        correct = is_correct(r.prediction, answer)
+        changed += correct != r.correct
+        r.correct = correct
+        if not correct and r.condition != "none" and shown.get(r.type, 0) < args.show_wrong:
+            shown[r.type] = shown.get(r.type, 0) + 1
+            print(f"[{r.type}/{r.condition}] {question}\n  gold: {answer}\n  said: {r.prediction!r}")
+    path.write_bytes(_RESULTS.dump_json(results, indent=1))
+    print(f"Re-graded {len(results)} results, {changed} changed; wrote {path}")
     return 0
 
 
