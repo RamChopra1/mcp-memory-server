@@ -15,6 +15,10 @@ import httpx
 logger = logging.getLogger(__name__)
 
 RETRY_WAITS = (5.0, 15.0, 45.0)  # seconds between attempts after a timeout or server error
+# A cap on each reply. Without one, a small model at temperature 0 can repeat itself until the whole
+# context window is full (32K tokens on a recent Ollama), which takes longer than any timeout, and a
+# retry repeats the same reply. An answer here is one line, so 512 tokens is plenty.
+DEFAULT_MAX_TOKENS = 512
 
 # A memory search the model can call: query in, memory texts out (best first).
 Recall = Callable[[str], list[str]]
@@ -95,6 +99,7 @@ class OpenAICompatModel:
         # A local server can stall for minutes while it loads a model or serves another client.
         self.client = client or httpx.Client(timeout=float(os.environ.get("LLM_TIMEOUT", "300")))
         self.retry_waits = retry_waits
+        self.max_tokens = int(os.environ.get("LLM_MAX_TOKENS", DEFAULT_MAX_TOKENS))
         self.name = self.model
         self.last_messages: list[dict] = []  # the full exchange for the last question, for debugging
         self.last_usage = Usage()  # token and call totals for the last answer
@@ -145,7 +150,12 @@ class OpenAICompatModel:
         }
 
     def _chat(self, messages: list[dict], with_tools: bool) -> dict:
-        payload: dict = {"model": self.model, "messages": messages, "temperature": 0}
+        payload: dict = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0,
+            "max_tokens": self.max_tokens,
+        }
         if with_tools:
             payload["tools"] = [RECALL_TOOL]
         body = self._post_with_retries(f"{self.base_url}/chat/completions", payload)

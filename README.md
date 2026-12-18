@@ -175,7 +175,10 @@ prints the whole exchange (prompt, tool calls, tool replies, answer), for debugg
 Long real-model runs are safe to stop and restart. `run` checks the model server before it starts,
 saves after every history, and `--resume` skips histories that are already done. A slow or busy model
 server is retried 3 times (waits of 5, 15 and 45 s); set `LLM_TIMEOUT` (seconds, default 300) to wait
-longer per request. Run one benchmark at a time against a local Ollama: two runs share one model and
+longer per request. Replies are capped at `LLM_MAX_TOKENS` (default 512) so a model that starts
+repeating itself cannot run for many minutes. A question that still fails after every retry is scored
+wrong with a `[model error]` prediction and the run goes on; it stops only if every call fails for two
+histories in a row. Run one benchmark at a time against a local Ollama: two runs share one model and
 queue behind each other.
 
 `generate` flags: `--split dev|test` (default `dev`; `test` draws from a disjoint seed stream, so the

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from collections.abc import Callable, Collection
@@ -17,6 +18,9 @@ from jobhunt_mcp.memory import Memory, MemoryStore, Mode, RecallHit
 
 from .generator import Dataset, History, Question, QuestionType, session_datetime
 from .llm import Model
+
+logger = logging.getLogger(__name__)
+MODEL_ERROR = "[model error]"
 
 RECALL_K = 5
 DEFAULT_RECENCY_DAYS = 180.0
@@ -94,10 +98,20 @@ def run_condition(
     history's results as soon as they exist, so a crash loses at most one history.
     """
     results: list[QuestionResult] = []
+    failed_in_a_row = 0
     for history in dataset.histories:
         if history.id in skip:
             continue
         done = _run_history(history, condition, model, embedder, extractor)
+        errors = sum(r.prediction.startswith(MODEL_ERROR) for r in done)
+        failed_in_a_row = failed_in_a_row + 1 if done and errors == len(done) else 0
+        if failed_in_a_row >= 2:
+            raise RuntimeError(
+                f"Every model call failed for {failed_in_a_row} histories in a row; stopping. "
+                f"Last error: {done[-1].prediction}"
+            )
+        if errors:
+            logger.warning("%s: %d of %d questions hit a model error", history.id, errors, len(done))
         results.extend(done)
         if on_history is not None:
             on_history(done)
@@ -181,7 +195,12 @@ def _run_question(
         return found
 
     started = time.perf_counter()
-    prediction = model.answer(question.question, recall)
+    try:
+        prediction = model.answer(question.question, recall)
+    except RuntimeError as exc:
+        # One stuck question (all retries used) is scored wrong and the run goes on; the
+        # prediction says why, so `rescore` shows it. run_condition stops if every call fails.
+        prediction = f"{MODEL_ERROR} {exc}"
     latency_ms = (time.perf_counter() - started) * 1000
     usage = getattr(model, "last_usage", None)
     return QuestionResult(

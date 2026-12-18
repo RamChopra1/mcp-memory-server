@@ -160,3 +160,9 @@ No git repo or commits yet. Commits must be authored by ram only, no Co-Authored
 - Fix: retries with backoff on timeouts, transport errors and 5xx (not on 4xx), a 300 s default timeout
   (`LLM_TIMEOUT`), a preflight `check()` that lists models and sends a warm-up request, a save after every
   history, and `run --resume`. The extractor retries too and counts failures instead of crashing.
+- Retries were not enough: the next run timed out 4 times in a row on one request while `ollama ps` showed
+  nothing else running and the warm-up call worked. The likely cause is runaway output. Requests had no
+  `max_tokens`, the new Ollama gives llama3.1 a 32K context, and at temperature 0 a small model that starts
+  repeating itself keeps going until the context is full. That takes longer than any timeout, and a retry
+  repeats the same output. Fix: `max_tokens` 512 on answers (`LLM_MAX_TOKENS`) and 1024 on extraction.
+  A question that still fails is scored wrong as `[model error]` and the run continues.

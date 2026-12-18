@@ -193,3 +193,43 @@ def test_run_saves_after_each_history_and_resumes(tmp_path, monkeypatch):
     rows = json.loads(out.read_text())
     assert len({r["history_id"] for r in rows}) == 3
     assert len(rows) == len({(r["history_id"], r["question_id"]) for r in rows})  # no duplicates
+
+
+def test_model_caps_reply_length():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "Dec 9"}}]})
+
+    _model(handler).answer("When?", lambda q: [])
+    assert seen[0]["max_tokens"] == 512
+
+
+class _FlakyModel:
+    """Fails on chosen calls the way OpenAICompatModel does after its last retry."""
+
+    name = "flaky"
+
+    def __init__(self, fail_every: bool = False) -> None:
+        self.fake, self.fail_every, self.calls = FakeModel(), fail_every, 0
+
+    def answer(self, question, recall):
+        self.calls += 1
+        if self.fail_every or self.calls == 2:
+            raise RuntimeError("failed 4 times (last: ReadTimeout)")
+        return self.fake.answer(question, recall)
+
+
+def test_one_stuck_question_is_scored_wrong_and_the_run_goes_on():
+    rows = run_condition(generate(2, seed=3), CONDITIONS["keyword"], _FlakyModel(), None)
+    errors = [r for r in rows if r.prediction.startswith("[model error]")]
+    assert len(errors) == 1 and not errors[0].correct
+    assert len({r.history_id for r in rows}) == 2
+
+
+def test_run_stops_when_every_call_fails():
+    import pytest
+
+    with pytest.raises(RuntimeError, match="in a row"):
+        run_condition(generate(3, seed=3), CONDITIONS["keyword"], _FlakyModel(fail_every=True), None)

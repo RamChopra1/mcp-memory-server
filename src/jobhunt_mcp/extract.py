@@ -124,6 +124,7 @@ class OpenAIChatExtractor:
         payload = {
             "model": self.model,
             "temperature": 0,
+            "max_tokens": 1024,  # a fact list is short; a cap stops runaway repetition
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
