@@ -13,7 +13,8 @@ memory comes back and whether the answer is right, with ablations over retrieval
   Claude Desktop or Claude Code, plus a benchmark that measures whether memory actually helps.
 - **Result so far:** with memory, a local 8B model (llama3.1) answers 66-75% of questions about
   earlier sessions correctly; without it, 1%. [Details below](#results-with-a-real-model-llama31-8b--nomic-embed-text-via-ollama-macbook-20-histories-180-questions).
-- **v2:** a held-out test split, harder data (updates worded as "pushed back a week"), paired
+- **v2 (held-out hard set):** 0.63 with hybrid memory; LLM fact extraction lifts update questions from 0.35 to 0.65 but loses ground elsewhere. [Details](#v2-results-held-out-hard-test-set-llama31-8b--nomic-embed-text-20-histories-180-questions).
+- **v2 adds:** a held-out test split, harder data (updates worded as "pushed back a week"), paired
   significance tests, LLM fact extraction, and per-model latency and token costs.
 
 ```mermaid
@@ -257,6 +258,36 @@ What it shows:
 
 Limits: one small model, 20 templated histories, prompt tuned on this run (see NOTES.md). Treat these as
 a first real measurement, not a leaderboard.
+
+### v2 results: held-out hard test set (llama3.1 8B + nomic-embed-text, 20 histories, 180 questions)
+
+`scripts/run_v2.sh llama3.1`: test split (seeds never used while building), hard difficulty (updates
+worded as "pushed back a week", paraphrased questions). The prompt was not tuned on this set.
+
+| mode | all | single | updated | multi-hop | temporal |
+| --- | --- | --- | --- | --- | --- |
+| none (no memory) | 0.03 [0.01, 0.06] | 0.00 | 0.00 | 0.00 | 0.15 |
+| keyword | 0.53 [0.47, 0.59] | 1.00 | 0.28 | 0.12 | 0.47 |
+| embedding | **0.63** [0.57, 0.68] | 1.00 | 0.33 | **0.40** | **0.60** |
+| hybrid | **0.63** [0.57, 0.69] | 1.00 | 0.35 | 0.38 | **0.60** |
+| hybrid-no-supersede | 0.62 [0.56, 0.68] | 1.00 | 0.47 | 0.30 | 0.53 |
+| hybrid-extract (LLM facts) | 0.59 [0.56, 0.63] | 0.88 | **0.65** | 0.23 | 0.47 |
+
+What it shows:
+
+- **Harder data is harder**: overall accuracy drops from 0.72 to 0.63 for hybrid, almost all of it on
+  updated questions (1.00 to 0.35). When an update says "pushed back a week" instead of "moved to Dec 9",
+  the model has to do date math and the rule-based conflict check often misses that it is an update.
+- **LLM fact extraction nearly doubles accuracy on updates** (0.65 vs 0.35 for hybrid), because the
+  extractor turns "pushed back a week" into a concrete new deadline and stores it under the same fact key.
+- **But it costs elsewhere**: single-fact questions drop from 1.00 to 0.88 and multi-hop from 0.38 to 0.23,
+  and recall@5 falls from 0.79 to 0.44. Superseding on extracted fact keys hides memories it should not,
+  most likely when the 8B extractor gives two unrelated notes the same generic key. That is the next thing
+  to fix: keep extraction for updates, but supersede only on specific keys.
+- **Rule-based superseding now hurts updates** (0.35 with it, 0.47 without): when it misfires it hides the
+  new fact, while a model given both notes can often pick the newer one itself.
+- Overall, embedding, hybrid and hybrid-no-supersede are tied within their intervals; keyword is clearly
+  behind.
 
 ### Results with the fake embedder and fake model (seed 1, 899 questions)
 
