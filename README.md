@@ -111,6 +111,36 @@ Put the server name first: `-e` takes several values and would otherwise swallow
 `--scope project` to write a shareable `.mcp.json` in the current project, or `--scope user` to
 make it available everywhere.
 
+### OpenCode
+
+Add the server to `~/.config/opencode/opencode.jsonc` (all projects) or `opencode.jsonc` in a project,
+then restart OpenCode ([docs](https://opencode.ai/docs/mcp-servers/)):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "jobhunt": {
+        "type": "local",
+        "command": ["uv", "--directory", "/ABSOLUTE/PATH/TO/mcp-memory-server", "run", "jobhunt-mcp"],
+        "environment": { "JOBHUNT_EMBEDDER": "ollama", "JOBHUNT_EXTRACTOR": "ollama" }
+      }
+    }
+  }
+}
+```
+
+Older OpenCode versions have no `servers` level: put `"jobhunt": {...}` straight under `"mcp"` and add
+`"enabled": true`.
+
+### Any other MCP client
+
+Cursor, VS Code, Windsurf, Gemini CLI and others take the same command:
+`uv --directory /ABSOLUTE/PATH/TO/mcp-memory-server run jobhunt-mcp`, with the same environment
+variables. Point every client at the same `JOBHUNT_DB` and they share one memory: a deadline saved
+in one app is known in the others.
+
 ### Streamable HTTP
 
 ```bash
