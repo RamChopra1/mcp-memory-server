@@ -167,6 +167,9 @@ def _run(args: argparse.Namespace) -> int:
     def save(batch: list[QuestionResult]) -> None:
         fresh.extend(batch)
         out.write_bytes(_RESULTS.dump_json([*kept, *fresh], indent=1))
+        if batch:
+            right = sum(r.correct for r in batch)
+            print(f"  saved {batch[0].history_id}: {right}/{len(batch)} right", file=sys.stderr)
 
     for name in names:
         condition = CONDITIONS[name]
