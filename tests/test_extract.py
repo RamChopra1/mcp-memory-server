@@ -167,9 +167,10 @@ def test_without_facts_the_v1_heuristic_still_applies(conn, clock):
 
 
 def test_supersede_false_keeps_facts_but_replaces_nothing(conn, clock):
-    store = MemoryStore(conn, None, clock, TableExtractor({"x": [acme("Dec 2")], "y": [acme("Dec 9")]}))
-    store.remember("x")
-    result = store.remember("y", supersede=False)
+    x, y = "Acme deadline is Dec 2", "Acme deadline is Dec 9"
+    store = MemoryStore(conn, None, clock, TableExtractor({x: [acme("Dec 2")], y: [acme("Dec 9")]}))
+    store.remember(x)
+    result = store.remember(y, supersede=False)
     assert result.superseded_ids == [] and result.memory.facts == [acme("Dec 9")]
 
 

@@ -284,6 +284,12 @@ What it shows:
   and recall@5 falls from 0.79 to 0.44. Superseding on extracted fact keys hides memories it should not,
   most likely when the 8B extractor gives two unrelated notes the same generic key. That is the next thing
   to fix: keep extraction for updates, but supersede only on specific keys.
+- **Fix since this run:** the extractor's output is now checked against the note (`grounding.py`). The
+  failures showed llama3.1 inventing a full set of facts for notes like "Need to research Orbitpath before
+  the next step", which then hid the real notes, and getting relative date math wrong ("moved up four
+  days" gave Jun 5, not Jun 7). Now a fact is kept only if its company and value appear in the note, and
+  relative changes are computed in code from the known date. This fix came from reading test-set
+  failures, so a re-run of `hybrid-extract` on this set is no longer fully held out.
 - **Rule-based superseding now hurts updates** (0.35 with it, 0.47 without): when it misfires it hides the
   new fact, while a model given both notes can often pick the newer one itself.
 - Overall, embedding, hybrid and hybrid-no-supersede are tied within their intervals; keyword is clearly

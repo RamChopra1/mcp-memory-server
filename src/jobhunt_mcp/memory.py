@@ -16,6 +16,7 @@ from . import retrieval
 from .db import has_fts
 from .embedders import Embedder
 from .extract import Extractor, Fact
+from .grounding import ground
 from .jobs import Clock, utc_now
 
 logger = logging.getLogger(__name__)
@@ -161,11 +162,13 @@ class MemoryStore:
         """Facts from the extractor, one per (entity, attribute); [] on any failure."""
         if self.extractor is None:
             return []
+        known = self._known_facts(text)
         try:
-            found = self.extractor.extract(text, self._known_facts(text))
+            found = self.extractor.extract(text, known)
         except Exception:
             logger.warning("Fact extraction failed; storing the memory without facts", exc_info=True)
             return []
+        found = ground(text, found, known)  # drop invented facts, redo date math in code
         return list({f.key: f for f in found}.values())
 
     def _known_facts(self, text: str) -> list[Fact]:

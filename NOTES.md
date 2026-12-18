@@ -166,3 +166,15 @@ No git repo or commits yet. Commits must be authored by ram only, no Co-Authored
   repeating itself keeps going until the context is full. That takes longer than any timeout, and a retry
   repeats the same output. Fix: `max_tokens` 512 on answers (`LLM_MAX_TOKENS`) and 1024 on extraction.
   A question that still fails is scored wrong as `[model error]` and the run continues.
+
+## Grounding extracted facts (Dec 17)
+
+- First real `hybrid-extract` run: 0.65 on updates (hybrid 0.35, p=0.004) but 0.88 on single facts
+  (hybrid 1.00, p=0.016), recall@5 0.44. `rescore` showed why: for filler notes ("Need to research X before
+  the next step") llama3.1 returned a full set of X facts, copied from `known` or invented. With all keys
+  restated, the subset rule superseded the real notes, and the wrong values were shown to the answer model.
+  Its relative date math was also off by a few days at times, or left unresolved ("two days earlier than May 29").
+- Fix: `jobhunt_mcp/grounding.py`. The model proposes facts. A fact is kept only if its entity and value
+  appear in the note. If the note holds a relative change, the new date is computed in code from the known
+  fact, using the known attribute wording so the keys match. Tests use the exact failures seen.
+- Caveat: found on the test split, so the next hybrid-extract number on that split is not fully held out.
