@@ -184,6 +184,10 @@ Structured output on every tool; bad input comes back as a readable tool error
 | `search_postings` | Substring search over company, role, location, notes |
 | `upcoming_deadlines` | Open postings with a deadline in the next N days (default 14) |
 | `find_jobs` | Look up open roles at named companies on their public Greenhouse, Lever or Ashby job boards; filter by title keywords and location; `save=True` adds new matches as postings |
+| `import_resume` / `save_resume` / `get_resume` | Keep the user's base resume (from a .pdf, .md or .txt file, or pasted text) |
+| `set_job_description` | Store a pasted job description for a saved posting (`find_jobs` stores it automatically) |
+| `tailoring_pack` | Posting, job description, base resume, earlier tailored versions, related memories and instructions, in one call |
+| `save_application_document` | Save a tailored resume or cover letter, write it to a markdown file, and flag numbers and names the base resume does not contain |
 | `add_contact` | Save a person: name, company, how met, last contact |
 | `update_contact` | Change contact fields, e.g. after you talk to them |
 | `list_contacts` | List contacts, optionally by company |
@@ -196,6 +200,14 @@ Structured output on every tool; bad input comes back as a readable tool error
 their careers page on one of the three; for the rest, `companies` comes back with `board: null` and the
 model can fall back to web search. Try: "Check Shopify, Cohere and Wealthsimple for intern roles in
 Toronto and save the new ones."
+
+**Tailoring a resume.** The client's model writes the tailored resume; the server supplies the inputs and
+checks the output. `save_application_document` returns `unsupported_claims`: numbers and names (like
+`PyTorch` or a team size of 6) that appear in the tailored text but nowhere in the base resume, so a
+model that "matches the job" by inventing experience gets caught. Files go to `~/.jobhunt-mcp/applications/`
+(`JOBHUNT_FILES_DIR`). The server never submits an application: the user reviews the files and applies
+at `apply_url` themselves. Try: "Import my resume from ~/Documents/resume.pdf, then tailor it to the
+Cohere internship I saved."
 
 Resources: `jobs://postings` (all postings) and `jobs://deadlines` (open deadlines in the next 30 days), both JSON.
 

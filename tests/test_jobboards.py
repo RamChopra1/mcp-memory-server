@@ -14,7 +14,8 @@ pytestmark = pytest.mark.anyio
 GREENHOUSE = {
     "jobs": [
         {"id": 1, "title": "Machine Learning Intern", "absolute_url": "https://gh/1",
-         "location": {"name": "Toronto, ON"}, "updated_at": "2026-12-01T00:00:00Z"},
+         "location": {"name": "Toronto, ON"}, "updated_at": "2026-12-01T00:00:00Z",
+         "content": "&lt;p&gt;Build models in &lt;b&gt;PyTorch&lt;/b&gt;.&lt;/p&gt;"},
         {"id": 2, "title": "Senior Backend Engineer", "absolute_url": "https://gh/2",
          "location": {"name": "Remote - Canada"}},
     ],
@@ -38,7 +39,7 @@ ASHBY = {
 
 def handler(request: httpx.Request) -> httpx.Response:
     url = str(request.url)
-    if url == "https://boards-api.greenhouse.io/v1/boards/acme/jobs":
+    if url == "https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true":
         return httpx.Response(200, json=GREENHOUSE)
     if url == "https://api.lever.co/v0/postings/globex?mode=json":
         return httpx.Response(200, json=LEVER)

@@ -14,12 +14,13 @@ company's careers URL on that board.
 from __future__ import annotations
 
 import asyncio
+import html
 import re
 from collections.abc import Callable
 from typing import Any, Literal
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 Board = Literal["greenhouse", "lever", "ashby"]
 BOARDS: tuple[Board, ...] = ("greenhouse", "lever", "ashby")
@@ -33,6 +34,8 @@ class JobListing(BaseModel):
     board: Board
     remote: bool = False
     already_saved: bool = False
+    # kept for saving with the posting, left out of tool output (it can be pages long)
+    description: str | None = Field(default=None, exclude=True)
 
 
 class BoardResult(BaseModel):
@@ -47,10 +50,19 @@ def slugify(company: str) -> str:
 
 def board_url(board: Board, slug: str) -> str:
     return {
-        "greenhouse": f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs",
+        "greenhouse": f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true",
         "lever": f"https://api.lever.co/v0/postings/{slug}?mode=json",
         "ashby": f"https://api.ashbyhq.com/posting-api/job-board/{slug}",
     }[board]
+
+
+def html_to_text(markup: str) -> str:
+    """Plain text from job-board HTML (Greenhouse escapes it once more)."""
+    text = html.unescape(html.unescape(markup))
+    text = re.sub(r"(?i)<br\s*/?>|</p>|</li>|</h\d>", "\n", text)
+    text = re.sub(r"(?i)<li[^>]*>", "- ", text)
+    text = re.sub(r"<[^>]+>", "", text)
+    return re.sub(r"\n\s*\n+", "\n\n", text).strip()
 
 
 def _greenhouse(company: str, data: Any) -> list[JobListing]:
@@ -65,6 +77,7 @@ def _greenhouse(company: str, data: Any) -> list[JobListing]:
                 url=job.get("absolute_url", ""),
                 board="greenhouse",
                 remote="remote" in (location or "").lower(),
+                description=html_to_text(job["content"]) if job.get("content") else None,
             )
         )
     return out
@@ -83,6 +96,10 @@ def _lever(company: str, data: Any) -> list[JobListing]:
                 url=job.get("hostedUrl", ""),
                 board="lever",
                 remote=job.get("workplaceType") == "remote" or "remote" in (location or "").lower(),
+                description="\n\n".join(
+                    p for p in (job.get("descriptionPlain"), job.get("additionalPlain")) if p
+                )
+                or None,
             )
         )
     return out
@@ -101,6 +118,7 @@ def _ashby(company: str, data: Any) -> list[JobListing]:
                 url=job.get("jobUrl", ""),
                 board="ashby",
                 remote=bool(job.get("isRemote")),
+                description=job.get("descriptionPlain"),
             )
         )
     return out

@@ -61,6 +61,22 @@ CREATE TABLE IF NOT EXISTS facts (
 );
 CREATE INDEX IF NOT EXISTS facts_key ON facts (entity, attribute);
 CREATE INDEX IF NOT EXISTS facts_memory ON facts (memory_id);
+
+-- the user's resume (posting_id NULL) and versions tailored to one posting
+CREATE TABLE IF NOT EXISTS documents (
+    id          INTEGER PRIMARY KEY,
+    posting_id  INTEGER REFERENCES postings(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,   -- 'resume' or 'cover_letter'
+    text        TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS job_descriptions (
+    posting_id  INTEGER PRIMARY KEY REFERENCES postings(id) ON DELETE CASCADE,
+    text        TEXT NOT NULL,
+    source      TEXT NOT NULL,   -- 'greenhouse', 'lever', 'ashby' or 'user'
+    updated_at  TEXT NOT NULL
+);
 """
 
 FTS_SCHEMA = """

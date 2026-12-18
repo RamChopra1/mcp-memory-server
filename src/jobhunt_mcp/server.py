@@ -23,6 +23,7 @@ from .jobboards import Board, BoardResult, JobListing
 from .jobboards import find_jobs as search_boards
 from .jobs import Clock, Contact, JobStore, Posting, Status, utc_now
 from .memory import Memory, MemoryStore, Mode, RecallHit, RememberResult
+from .resumes import Document, JobDescription, Kind, ResumeStore, read_resume_file, unsupported_claims
 
 INSTRUCTIONS = (
     "Tools for a job hunt. Postings, contacts and deadlines are structured records. "
@@ -39,6 +40,32 @@ class FindJobsResult(BaseModel):
     more: int  # matching jobs left out by ``limit``
 
 
+class TailoringPack(BaseModel):
+    posting: Posting
+    job_description: str | None  # None: ask the user to paste it, then set_job_description
+    base_resume: str
+    saved_resume: str | None  # latest tailored resume for this posting, if any
+    saved_cover_letter: str | None
+    related_memories: list[str]  # what the user said before about this company or role
+    instructions: str
+
+
+class SavedDocument(BaseModel):
+    document: Document
+    file: str  # markdown file written for the user to review and turn into a PDF
+    unsupported_claims: list[str]  # numbers and names that are not in the base resume
+    apply_url: str | None
+
+
+TAILOR_INSTRUCTIONS = (
+    "Rewrite the base resume for this job: lead with the experience that matches the job, reuse the "
+    "job's own words where they truly describe the user's work, and keep it to one page in markdown. "
+    "Never add a skill, tool, employer, title, date or number that is not in the base resume. Then "
+    "call save_application_document. If it reports unsupported_claims, remove them or ask the user "
+    "whether they are true. Show the user the result; they submit the application themselves."
+)
+
+
 IsoDate = Annotated[str, Field(description="ISO date, YYYY-MM-DD, e.g. 2026-01-20")]
 
 
@@ -48,11 +75,13 @@ def create_server(
     clock: Clock = utc_now,
     extractor: Extractor | None = None,
     http: httpx.AsyncClient | None = None,
+    files_dir: str | None = None,
 ) -> MCPServer:
     """Build the server around a SQLite file. ``:memory:`` is handy for tests."""
     conn = connect(db_path)
     jobs = JobStore(conn, clock)
     memory = MemoryStore(conn, embedder, clock, extractor)
+    resumes = ResumeStore(conn, clock, files_dir)
     mcp = MCPServer("jobhunt", instructions=INSTRUCTIONS, version=__version__)
 
     def tool(fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
@@ -164,13 +193,83 @@ def create_server(
         if save:
             for job in shown:
                 if not job.already_saved:
-                    saved.append(
-                        jobs.add_posting(
-                            job.company, job.title, job.url, job.location, notes=f"Found on {job.board}"
-                        )
+                    posting = jobs.add_posting(
+                        job.company, job.title, job.url, job.location, notes=f"Found on {job.board}"
                     )
+                    if job.description:
+                        resumes.set_description(posting.id, job.description, job.board)
+                    saved.append(posting)
                     job.already_saved = True
         return FindJobsResult(companies=results, jobs=shown, saved=saved, more=len(found) - len(shown))
+
+    # -- resume and applications -------------------------------------------------
+
+    @tool
+    async def import_resume(
+        path: Annotated[
+            str, Field(description="Path to a .pdf, .md or .txt resume, e.g. ~/Documents/resume.pdf")
+        ],
+    ) -> Document:
+        """Read the user's resume from a file and keep it as their base resume."""
+        return resumes.save_base(read_resume_file(path))
+
+    @tool
+    async def save_resume(text: str) -> Document:
+        """Keep pasted resume text as the user's base resume (replaces the previous one)."""
+        return resumes.save_base(text)
+
+    @tool
+    async def get_resume() -> Document:
+        """The user's base resume."""
+        base = resumes.base()
+        if base is None:
+            raise ValueError("No resume yet: call import_resume with a file path, or save_resume with text")
+        return base
+
+    @tool
+    async def set_job_description(posting_id: int, text: str) -> JobDescription:
+        """Store the full job description for a saved posting (e.g. pasted by the user)."""
+        jobs.get_posting(posting_id)
+        return resumes.set_description(posting_id, text, "user")
+
+    @tool
+    async def tailoring_pack(posting_id: int) -> TailoringPack:
+        """Everything needed to tailor a resume and cover letter to one saved posting: the posting,
+        its job description, the base resume, earlier tailored versions, related memories, and
+        instructions. Write the tailored text yourself, then call save_application_document."""
+        posting = jobs.get_posting(posting_id)
+        base = resumes.base()
+        if base is None:
+            raise ValueError("No resume yet: call import_resume with a file path, or save_resume with text")
+        description = resumes.description(posting_id)
+        resume, letter = resumes.latest(posting_id, "resume"), resumes.latest(posting_id, "cover_letter")
+        hits = memory.recall(f"{posting.company} {posting.role}", 5)
+        return TailoringPack(
+            posting=posting,
+            job_description=description.text if description else None,
+            base_resume=base.text,
+            saved_resume=resume.text if resume else None,
+            saved_cover_letter=letter.text if letter else None,
+            related_memories=[hit.memory.text for hit in hits],
+            instructions=TAILOR_INSTRUCTIONS,
+        )
+
+    @tool
+    async def save_application_document(posting_id: int, kind: Kind, text: str) -> SavedDocument:
+        """Save a tailored resume or cover letter for a posting and write it to a markdown file.
+        Flags numbers and names that the base resume does not contain, so nothing is invented."""
+        posting = jobs.get_posting(posting_id)
+        base = resumes.base()
+        if base is None:
+            raise ValueError("No resume yet: call import_resume with a file path, or save_resume with text")
+        allowed = "\n".join([base.text, posting.company, posting.role, posting.location or ""])
+        document, path = resumes.save_for_posting(posting, kind, text)
+        return SavedDocument(
+            document=document,
+            file=str(path),
+            unsupported_claims=unsupported_claims(allowed, text),
+            apply_url=posting.link,
+        )
 
     # -- contacts -----------------------------------------------------------------
 
