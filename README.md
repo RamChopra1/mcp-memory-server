@@ -183,6 +183,7 @@ Structured output on every tool; bad input comes back as a readable tool error
 | `list_postings` | List postings, filter by status or company |
 | `search_postings` | Substring search over company, role, location, notes |
 | `upcoming_deadlines` | Open postings with a deadline in the next N days (default 14) |
+| `find_jobs` | Look up open roles at named companies on their public Greenhouse, Lever or Ashby job boards; filter by title keywords and location; `save=True` adds new matches as postings |
 | `add_contact` | Save a person: name, company, how met, last contact |
 | `update_contact` | Change contact fields, e.g. after you talk to them |
 | `list_contacts` | List contacts, optionally by company |
@@ -190,6 +191,11 @@ Structured output on every tool; bad input comes back as a readable tool error
 | `recall` | Search memory: `query`, `k`, `mode` (keyword / embedding / hybrid), `recency_days`, `tag` |
 | `forget` | Delete a memory by id (memories it had superseded become active again) |
 | `list_memories` | List memories newest first, filter by tag, optionally include superseded ones |
+
+`find_jobs` uses each board's public, documented API (no key, no scraping). Many tech companies host
+their careers page on one of the three; for the rest, `companies` comes back with `board: null` and the
+model can fall back to web search. Try: "Check Shopify, Cohere and Wealthsimple for intern roles in
+Toronto and save the new ones."
 
 Resources: `jobs://postings` (all postings) and `jobs://deadlines` (open deadlines in the next 30 days), both JSON.
 

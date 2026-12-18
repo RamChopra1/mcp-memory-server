@@ -19,6 +19,7 @@ EXPECTED_TOOLS = {
     "list_postings",
     "search_postings",
     "upcoming_deadlines",
+    "find_jobs",
     "add_contact",
     "update_contact",
     "list_contacts",

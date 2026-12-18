@@ -10,14 +10,17 @@ import os
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
+import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from . import __version__
 from .db import DEFAULT_DB_PATH, connect
 from .embedders import EMBEDDER_CHOICES, Embedder, make_embedder
 from .extract import EXTRACTOR_CHOICES, Extractor, make_extractor
+from .jobboards import Board, BoardResult, JobListing
+from .jobboards import find_jobs as search_boards
 from .jobs import Clock, Contact, JobStore, Posting, Status, utc_now
 from .memory import Memory, MemoryStore, Mode, RecallHit, RememberResult
 
@@ -28,6 +31,14 @@ INSTRUCTIONS = (
     "the user's past statements, and `remember` when they share a durable fact."
 )
 
+
+class FindJobsResult(BaseModel):
+    companies: list[BoardResult]  # which board each company was found on, or why not
+    jobs: list[JobListing]
+    saved: list[Posting]  # postings added because save=True
+    more: int  # matching jobs left out by ``limit``
+
+
 IsoDate = Annotated[str, Field(description="ISO date, YYYY-MM-DD, e.g. 2026-01-20")]
 
 
@@ -36,6 +47,7 @@ def create_server(
     embedder: Embedder | None = None,
     clock: Clock = utc_now,
     extractor: Extractor | None = None,
+    http: httpx.AsyncClient | None = None,
 ) -> MCPServer:
     """Build the server around a SQLite file. ``:memory:`` is handy for tests."""
     conn = connect(db_path)
@@ -113,6 +125,52 @@ def create_server(
     ) -> list[Posting]:
         """Postings that are still open and have a deadline from today through the next N days."""
         return jobs.upcoming_deadlines(within_days)
+
+    @tool
+    async def find_jobs(
+        companies: Annotated[
+            list[str],
+            Field(
+                min_length=1,
+                max_length=20,
+                description="Company names or job-board slugs, e.g. ['shopify', 'cohere']",
+            ),
+        ],
+        keywords: Annotated[
+            str | None,
+            Field(
+                description="Comma-separated alternatives matched against the title, e.g. 'intern, new grad'"
+            ),
+        ] = None,
+        location: Annotated[str | None, Field(description="e.g. 'Toronto' or 'remote'")] = None,
+        board: Annotated[Board | None, Field(description="Only this board; default tries all three")] = None,
+        save: Annotated[bool, Field(description="Also save new matches as postings")] = False,
+        limit: Annotated[int, Field(ge=1, le=100)] = 25,
+    ) -> FindJobsResult:
+        """Look up open roles at the given companies on their public Greenhouse, Lever or Ashby job
+        boards. Jobs already saved as postings are marked ``already_saved``. Companies not on any of
+        these boards come back with an error; search the web for those instead."""
+        client = http or httpx.AsyncClient(timeout=15.0, follow_redirects=True)
+        try:
+            results, found = await search_boards(client, companies, keywords, location, board)
+        finally:
+            if http is None:
+                await client.aclose()
+        known = {p.link for p in jobs.list_postings() if p.link}
+        for job in found:
+            job.already_saved = job.url in known
+        shown = found[:limit]
+        saved = []
+        if save:
+            for job in shown:
+                if not job.already_saved:
+                    saved.append(
+                        jobs.add_posting(
+                            job.company, job.title, job.url, job.location, notes=f"Found on {job.board}"
+                        )
+                    )
+                    job.already_saved = True
+        return FindJobsResult(companies=results, jobs=shown, saved=saved, more=len(found) - len(shown))
 
     # -- contacts -----------------------------------------------------------------
 
