@@ -134,6 +134,28 @@ then restart OpenCode ([docs](https://opencode.ai/docs/mcp-servers/)):
 Older OpenCode versions have no `servers` level: put `"jobhunt": {...}` straight under `"mcp"` and add
 `"enabled": true`.
 
+### VS Code (Copilot agent mode)
+
+Easiest: Command Palette > **MCP: Add Server** > **Add from another application**, which imports the
+server from Claude Code or Claude Desktop if it is already set up there. Or add it by hand to
+`~/.copilot/mcp-config.json` (all workspaces) or `.mcp.json` in a workspace
+([docs](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)):
+
+```json
+{
+  "mcpServers": {
+    "jobhunt": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["--directory", "/ABSOLUTE/PATH/TO/mcp-memory-server", "run", "jobhunt-mcp"],
+      "env": { "JOBHUNT_EMBEDDER": "ollama", "JOBHUNT_EXTRACTOR": "ollama" }
+    }
+  }
+}
+```
+
+Then open Chat in **Agent** mode; the jobhunt tools appear in the tools list.
+
 ### Any other MCP client
 
 Cursor, VS Code, Windsurf, Gemini CLI and others take the same command:
