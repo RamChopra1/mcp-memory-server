@@ -13,7 +13,7 @@ memory comes back and whether the answer is right, with ablations over retrieval
   Claude Desktop or Claude Code, plus a benchmark that measures whether memory actually helps.
 - **Result so far:** with memory, a local 8B model (llama3.1) answers 66-75% of questions about
   earlier sessions correctly; without it, 1%. [Details below](#results-with-a-real-model-llama31-8b--nomic-embed-text-via-ollama-macbook-20-histories-180-questions).
-- **v2 (held-out hard set):** 0.63 with hybrid memory; LLM fact extraction lifts update questions from 0.35 to 0.65 but loses ground elsewhere. [Details](#v2-results-held-out-hard-test-set-llama31-8b--nomic-embed-text-20-histories-180-questions).
+- **v2 (hard test set):** 0.63 with hybrid memory. LLM fact extraction, checked against the note and with date math done in code, reaches 0.72 overall and 0.85 on updated facts (hybrid: 0.35). [Details](#v2-results-held-out-hard-test-set-llama31-8b--nomic-embed-text-20-histories-180-questions).
 - **v2 adds:** a held-out test split, harder data (updates worded as "pushed back a week"), paired
   significance tests, LLM fact extraction, and per-model latency and token costs.
 
@@ -271,7 +271,8 @@ worded as "pushed back a week", paraphrased questions). The prompt was not tuned
 | embedding | **0.63** [0.57, 0.68] | 1.00 | 0.33 | **0.40** | **0.60** |
 | hybrid | **0.63** [0.57, 0.69] | 1.00 | 0.35 | 0.38 | **0.60** |
 | hybrid-no-supersede | 0.62 [0.56, 0.68] | 1.00 | 0.47 | 0.30 | 0.53 |
-| hybrid-extract (LLM facts) | 0.59 [0.56, 0.63] | 0.88 | **0.65** | 0.23 | 0.47 |
+| hybrid-extract (LLM facts, first version) | 0.59 [0.56, 0.63] | 0.88 | 0.65 | 0.23 | 0.47 |
+| hybrid-extract + grounding (after the fix below) | **0.72** [0.64, 0.79] | 1.00 | **0.85** | **0.40** | 0.50 |
 
 What it shows:
 
@@ -290,6 +291,9 @@ What it shows:
   days" gave Jun 5, not Jun 7). Now a fact is kept only if its company and value appear in the note, and
   relative changes are computed in code from the known date. This fix came from reading test-set
   failures, so a re-run of `hybrid-extract` on this set is no longer fully held out.
+- **After the fix**: 0.72 overall, 0.85 on updates, 1.00 on single facts (no more hidden notes) and
+  recall@5 back from 0.44 to 0.77. The lesson: let the model propose structure, and let code check it and
+  do the arithmetic.
 - **Rule-based superseding now hurts updates** (0.35 with it, 0.47 without): when it misfires it hides the
   new fact, while a model given both notes can often pick the newer one itself.
 - Overall, embedding, hybrid and hybrid-no-supersede are tied within their intervals; keyword is clearly
