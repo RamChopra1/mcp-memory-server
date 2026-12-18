@@ -13,7 +13,7 @@ memory comes back and whether the answer is right, with ablations over retrieval
   Claude Desktop or Claude Code, plus a benchmark that measures whether memory actually helps.
 - **Result so far:** with memory, a local 8B model (llama3.1) answers 66-75% of questions about
   earlier sessions correctly; without it, 1%. [Details below](#results-with-a-real-model-llama31-8b--nomic-embed-text-via-ollama-macbook-20-histories-180-questions).
-- **v2 (hard test set):** 0.63 with hybrid memory. LLM fact extraction, checked against the note and with date math done in code, reaches 0.72 overall and 0.85 on updated facts (hybrid: 0.35). [Details](#v2-results-held-out-hard-test-set-llama31-8b--nomic-embed-text-20-histories-180-questions).
+- **v2 (hard test set):** 0.63 with hybrid memory. LLM fact extraction, checked against the note and with date math done in code, reaches 0.72 overall and 0.85 on updated facts (hybrid: 0.35); on a fresh unseen set, 0.65 vs 0.55 overall and 0.75 vs 0.25 on updates. [Details](#v2-results-held-out-hard-test-set-llama31-8b--nomic-embed-text-20-histories-180-questions).
 - **v2 adds:** a held-out test split, harder data (updates worded as "pushed back a week"), paired
   significance tests, LLM fact extraction, and per-model latency and token costs.
 
@@ -294,6 +294,16 @@ What it shows:
 - **After the fix**: 0.72 overall, 0.85 on updates, 1.00 on single facts (no more hidden notes) and
   recall@5 back from 0.44 to 0.77. The lesson: let the model propose structure, and let code check it and
   do the arithmetic.
+- **Confirmed on a fresh, never-seen test set** (`SEED=2 scripts/run_v2.sh llama3.1 hybrid hybrid-extract`,
+  180 new questions, nothing changed after seeing them):
+
+  | mode | all | single | updated | multi-hop | temporal |
+  | --- | --- | --- | --- | --- | --- |
+  | hybrid | 0.55 [0.50, 0.61] | 1.00 | 0.25 | 0.30 | 0.42 |
+  | hybrid-extract + grounding | **0.65** [0.58, 0.73] | 1.00 | **0.75** [0.60, 0.88] | 0.25 | 0.42 |
+
+  The gain holds where it should, on updates (+0.50), and costs nothing on single facts. Multi-hop and
+  temporal questions are unchanged: those fail on the 8B model's reasoning, not on memory.
 - **Rule-based superseding now hurts updates** (0.35 with it, 0.47 without): when it misfires it hides the
   new fact, while a model given both notes can often pick the newer one itself.
 - Overall, embedding, hybrid and hybrid-no-supersede are tied within their intervals; keyword is clearly
