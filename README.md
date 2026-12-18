@@ -65,7 +65,8 @@ Settings: `JOBHUNT_DB` (default `~/.jobhunt-mcp/jobhunt.db`), `JOBHUNT_EMBEDDER`
 makes `remember` ask a local model (`EXTRACTOR_MODEL`, default `llama3.1`, at `OLLAMA_BASE_URL`) for
 `(entity, attribute, value)` facts. A new memory then supersedes active memories that hold the same
 (entity, attribute), and relative updates ("pushed the deadline back a week") are resolved against
-the known facts. Facts show up in `recall` and `list_memories`. An explicit `subject` still wins; if
+the known facts. Every proposed fact is checked against the note (company and value must appear in it), and
+relative date changes are computed in code, not by the model. Facts show up in `recall` and `list_memories`. An explicit `subject` still wins; if
 extraction fails or finds nothing, the word-overlap heuristic applies and the memory is stored anyway.
 
 ## Connect it to a client
